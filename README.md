@@ -254,11 +254,70 @@ Options come before the paths: `riskmap check --fail-on medium src/a.ts`. Paths 
 
 Exit codes: `0` success, `1` the rule file is missing or invalid, `2` wrong usage or a git error, `3` `check` reached the `--fail-on` level. A missing or broken rule file is never a pass.
 
+## Riskmap and Claude Approvals
+
+[Claude Approvals](https://code.claude.com/docs/en/approvals) also puts a YAML file with path globs into your repository, `.claude/approvals.yml`. The two files look alike and answer different questions:
+
+| | Riskmap | Claude Approvals |
+|---|---|---|
+| Question | How risky is this change, and why? | Who must approve this pull request, and may Claude approve it? |
+| A rule gives | labels: `risk` and dimensions of your own | a verdict: what Claude may do and how many people must approve |
+| Result | a JSON document that any tool can read | a check, a comment and an approving review on the pull request |
+| Runs | wherever git runs: your machine, a pre-commit hook, any CI, any code host | on github.com, for Claude Team and Enterprise plans |
+| A file no rule matches | gets `default`, which you keep at `high` | gets no requirement |
+| Format | an open specification that any tool can implement | part of one product |
+
+Riskmap stops where Claude Approvals starts. It says what a change is and leaves open what follows from that: who reviews, what blocks, what an agent may merge on its own. Claude Approvals decides exactly that, for one code host and one reviewer product. A pre-commit hook, a GitLab pipeline or a bot of your own needs the classification too and cannot read an approval policy.
+
+So the two stack. The `.riskmap.yml` stays the one place where your repository says which paths are risky, and an approval policy is one of the things derived from it. Both merge rules the same way (every matching rule counts, the strictest wins) and both judge a pull request by the rules of the target branch, so a rule file translates rule by rule.
+
+### Exporter: `riskmap-to-claude-approvals` (beta)
+
+A second command in this repository writes a `.claude/approvals.yml` from your `.riskmap.yml`. It carries the product in its name because the target format is proprietary; exporters to other formats can follow the same way.
+
+```sh
+go install github.com/jdde/riskmap/cmd/riskmap-to-claude-approvals@latest
+riskmap-to-claude-approvals > .claude/approvals.yml
+```
+
+For the first example at the top of this page it prints, after a comment block that explains the file:
+
+```yaml
+version: 1
+mode: observe
+rules:
+  - purpose: "Documentation, no effect at runtime (risk: low, riskmap rule \"docs\")"
+    paths: ["docs/**", "README.md"]
+    verdict: { claude: approves, seats: 1 }
+  - purpose: "CI and gates must not loosen themselves (risk: high, riskmap rule \"ci\")"
+    paths: [".github/**"]
+    verdict: { claude: comments, seats: 3 }
+  - purpose: "Everything no other rule covers (risk: high, riskmap default)"
+    paths:
+      - "**"
+      - "!docs/**"
+      - "!README.md"
+      - "!.github/**"
+    verdict: { claude: comments, seats: 3 }
+  - purpose: "The Riskmap rule file decides the risk of every other file (risk: high)"
+    paths: [".riskmap.yml", "**/.riskmap.yml"]
+    verdict: { claude: comments, seats: 3 }
+```
+
+The result is a starting point that you edit further, not a finished policy:
+
+- **Each risk level becomes one verdict.** By default `low` lets Claude approve with the author alone, `medium` takes the author and one more person, `high` the author and two more. Change that with `--verdict`, for example `--verdict high=comments:2`.
+- **It only observes.** The file carries `mode: observe`, so nothing is enforced until you delete that line (or pass `--enforce`).
+- **Only `risk` is exported.** Dimensions of your own have no counterpart; the exporter says so on standard error.
+- **Not tried against the product yet.** The translation follows the documentation of Claude Approvals. Read the result before you merge it.
+
+`riskmap-to-claude-approvals --help` lists all options. The exporter is not part of the release archives yet.
+
 ## Status
 
 Riskmap is a draft. The format is specified in [`SPEC.md`](SPEC.md) (v1, draft 0.2) and may still change.
 
-Working today: `check`, `classify` and `validate` with a single rule file in the repository root. Not there yet: a GitHub Action, rule files in subdirectories of a monorepo (section 9 of the spec), and checks against the file tree such as "this glob matches nothing".
+Working today: `check`, `classify` and `validate` with a single rule file in the repository root, and as a beta the exporter `riskmap-to-claude-approvals`. Not there yet: a GitHub Action, rule files in subdirectories of a monorepo (section 9 of the spec), and checks against the file tree such as "this glob matches nothing".
 
 ## Further reading
 

@@ -22,8 +22,8 @@ Everything in the repository is written in English: documents, code, comments, e
 | `SPEC.md` | specification v1, draft 0.2 | normative |
 | `docs/prior-art.md` | inventory of all surveyed implementations, findings in sections F and G | research |
 | `docs/demo.gif`, `docs/demo/` | the animation in the README and the scripts that re-create it | `sh docs/demo/record.sh` |
-| `go.mod`, `go.sum`, `cmd/`, `internal/` | Go source of the CLI | implementation |
-| `.github/workflows/ci.yml` | on every pull request and on pushes to `main` and `develop`: format, `go vet`, tests, coverage check, trial build for six targets | CI |
+| `go.mod`, `go.sum`, `cmd/`, `internal/` | Go source of the CLI and of the exporter `riskmap-to-claude-approvals` | implementation |
+| `.github/workflows/ci.yml` | on every pull request and on pushes to `main` and `develop`: format, `go vet`, tests, coverage check, trial build of every command for six targets | CI |
 | `.github/workflows/gitflow.yml` | checks source and target branch of a pull request | CI |
 | `.github/workflows/release-prepare.yml` | started by hand by the owner: creates `release/<version>` from `develop` and the pull request into `main` | release, see `CONTRIBUTING.md` |
 | `.github/workflows/release-publish.yml` | when a `release/*` or `hotfix/*` pull request is merged into `main`: tag, binaries for six targets, checksums, GitHub release, pull request back into `develop` | release |
@@ -104,15 +104,17 @@ The maintainer has not worked with Go before (background: JS/TS, PHP, Dart). Kee
 ```
 go.mod
 cmd/riskmap/        entry point of the CLI: arguments, exit codes, output
+cmd/riskmap-to-claude-approvals/   entry point of the exporter (beta), see "Exporters to formats above Riskmap"
 internal/glob/      glob dialect from section 3 of the spec
 internal/config/    read and validate the rule file (sections 2 and 4); yaml.go wraps everything about YAML
 internal/eval/      evaluation, merging, special cases, self-protection (sections 5 and 7)
 internal/result/    result format as JSON (section 6)
 internal/input/     sets of paths from a patch and from git (section 10.2)
+internal/export/claudeapprovals/   translation of a rule file into a policy for Claude Approvals
 tests/              example projects, acceptance cases and the Go test for them
 ```
 
-Dependencies run in one direction: `cmd` → `result`, `input`, `eval` → `config` → `glob`.
+Dependencies run in one direction: `cmd` → `result`, `input`, `eval`, `export` → `config` → `glob`.
 
 ### Commands
 
@@ -256,3 +258,43 @@ With `default: high` this hits Riskmap in particular: every path without a rule 
 - Where do the path lists come from: the local git history of merge commits or the API of the host? The local variant needs no token but sees squash merges only as one commit.
 - Should the spec standardise the output format of the backtest, or is the result format of section 6 per PR enough?
 - Are there warning thresholds, such as "more than X % of PRs are `high`", or does the judgement stay with the agent?
+
+### Exporters to formats above Riskmap
+
+Added 2026-12-07. Occasion: Anthropic released Claude Approvals (public beta, announced 2026-11-23), whose policy file `.claude/approvals.yml` resembles a `.riskmap.yml`. The README section "Riskmap and Claude Approvals" explains the difference to users.
+
+**Idea:** an exporter writes the file of a tool that decides (who approves, what blocks) from a `.riskmap.yml` and a mapping from each level to that tool's terms. The first one targets Claude Approvals.
+
+**State:** a first beta exists since 2026-12-07 as `cmd/riskmap-to-claude-approvals`, with the translation in `internal/export/claudeapprovals`. It prints the policy to standard output and warnings to standard error. Its output is a starting point for editing by hand and has not been loaded by Claude Approvals itself yet. The release workflow does not build it; it is installed with `go install`.
+
+**How it translates:**
+
+- Every rule with a `risk` becomes one rule: `match` and `except` become `paths` with `"!"` items, `reason` and `id` become the `purpose`, the level becomes a verdict (default `low=approves:1`, `medium=comments:2`, `high=comments:3`, changed with `--verdict`).
+- `default` becomes a rule on `"**"` that leaves out the globs of all other rules. A plain `"**"` would put the default on top of every rule, because every matching rule counts.
+- A path that `except` takes out of a rule is left out of the default rule too. A further rule gives such paths the default unless a rule without `except` covers them. It can ask for too much, never for too little.
+- The rule file itself gets the verdict of the strictest level (self-protection).
+- The file is written with `mode: observe` unless `--enforce` is given, and names `claude/code_review` only with `--code-review`, because those reviews are billed.
+- `TestSameResultAsRiskmap` checks for all files of the three example projects that the generated rules ask exactly what the risk level maps to. It uses our own glob matcher in place of theirs.
+
+**Decided:**
+
+- **Name: `riskmap-to-claude-approvals`.** An exporter to a proprietary format carries the product in its name. Further exporters follow the pattern `riskmap-to-<target>`.
+- **It lives in this repository, beside the CLI,** not in the format and not as a command of `riskmap`. The spec stays tool-neutral.
+
+**Findings from the documentation of Claude Approvals** (read 2026-12-07: `code.claude.com/docs/en/approvals`, `approvals-policy`, `approvals-classifiers`; not checked against behaviour):
+
+- Same as Riskmap: every matching rule counts and the strictest verdict wins; the rules of the default branch judge a pull request; policy files are protected.
+- A rule-by-rule translation keeps the result as long as a higher level never maps to a milder verdict.
+- A changed file that no rule covers gets no requirement. The exporter must always write a rule on `"**"` from `default`.
+- A policy file in a subdirectory replaces the root's rules there instead of adding to them. That contradicts monotonicity, so the exporter writes only the root file.
+- The glob dialect is wider (`{a,b}`, `[ab]`, `"!"` items). `*` stays in one folder and `**` must be a whole segment, as in section 3 of the spec. `except` becomes `"!"` items.
+- A condition cannot read CI results, so the output of `riskmap check` cannot feed a policy at run time. Generating the file is the only deterministic link.
+
+**Open:**
+
+- The mapping from level to verdict comes from flags so far. Should it live in a file of its own or in `x-*` keys of the `.riskmap.yml`?
+- Does the glob matcher of Claude Approvals agree with ours on the patterns we write (anchoring of `README.md`, `**/x` in the root)?
+- Should the release workflow build and publish the exporter?
+- What happens to `set` and `flag` dimensions, which have no counterpart?
+- A generated file goes stale. A `--check` mode for CI that fails on a difference would cover that.
+- Claude Approvals is a beta; its format can change.
