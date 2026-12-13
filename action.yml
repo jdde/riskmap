@@ -1,0 +1,188 @@
+name: Riskmap
+description: Classify the files a pull request changes with the .riskmap.yml of its base, and fail from a risk level on.
+author: jdde
+branding:
+  icon: shield
+  color: orange
+
+# Use it in a workflow that runs on pull requests, after a checkout with the
+# full history (riskmap needs the commit where the branch started):
+#
+#   - uses: actions/checkout@v5
+#     with:
+#       fetch-depth: 0
+#   - uses: jdde/riskmap@v0.3.0
+#     with:
+#       fail-on: high
+#
+# The binary comes from the GitHub release of the version the action is pinned
+# to, and is checked against the checksums of that release. The rules are read
+# from the base of the pull request (section 10.1 of the specification), and
+# the evaluator comes from this action, never from the pull request.
+
+inputs:
+  fail-on:
+    description: >-
+      Risk level from which the step fails: low, medium or high. Empty
+      reports the result without failing (report-only mode); a missing or
+      invalid rule file still fails.
+    default: high
+  base:
+    description: >-
+      Git ref or commit the change is based on. Default: the base commit of
+      the pull request.
+    default: ''
+  head:
+    description: 'Git ref or commit of the change. Default: HEAD.'
+    default: ''
+  root:
+    description: Directory that holds the .riskmap.yml, relative to the repository.
+    default: .
+  version:
+    description: >-
+      Release of riskmap to run, such as 0.3.0. Default: the release this
+      action is pinned to with a tag like v0.3.0. "source" builds riskmap
+      from the code of this action with Go instead.
+    default: ''
+
+outputs:
+  risk:
+    description: The risk of the change (low, medium or high). Empty without a usable rule file.
+    value: ${{ steps.run.outputs.risk }}
+  status:
+    description: The status of the result (ok, incomplete, no-config, invalid-config).
+    value: ${{ steps.run.outputs.status }}
+  passed:
+    description: '"true" if the risk is below fail-on, "false" otherwise. Empty in report-only mode.'
+    value: ${{ steps.run.outputs.passed }}
+  result:
+    description: Path of the JSON result (schema/result.schema.json).
+    value: ${{ steps.run.outputs.result }}
+
+runs:
+  using: composite
+  steps:
+    # Every input reaches the scripts as an environment variable, never as
+    # part of the script text.
+    - name: Choose the version
+      id: version
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        ACTION_REF: ${{ github.action_ref }}
+      run: |
+        version="$VERSION"
+        if [ -z "$version" ]; then
+          case "$ACTION_REF" in
+            v[0-9]*.[0-9]*.[0-9]*) version="${ACTION_REF#v}" ;;
+            *)
+              echo "::error::Pin the action to a release tag (uses: jdde/riskmap@v0.3.0) or set the input \"version\". It is pinned to \"$ACTION_REF\"."
+              exit 1
+              ;;
+          esac
+        fi
+        if [ "$version" != source ] && ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+          echo "::error::\"$version\" is not a version like 0.3.0, nor \"source\"."
+          exit 1
+        fi
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+
+    - name: Set up Go to build riskmap from source
+      if: steps.version.outputs.version == 'source'
+      uses: actions/setup-go@v6
+      with:
+        go-version-file: ${{ github.action_path }}/go.mod
+        cache: false
+
+    - name: Install riskmap
+      shell: bash
+      env:
+        VERSION: ${{ steps.version.outputs.version }}
+        ACTION_PATH: ${{ github.action_path }}
+        RUNNER_OS_NAME: ${{ runner.os }}
+        RUNNER_ARCH_NAME: ${{ runner.arch }}
+      run: |
+        bin="$RUNNER_TEMP/riskmap-bin"
+        mkdir -p "$bin"
+        if [ "$VERSION" = source ]; then
+          (cd "$ACTION_PATH" && CGO_ENABLED=0 go build -trimpath -o "$bin/" ./cmd/riskmap)
+        else
+          case "$RUNNER_OS_NAME" in
+            Linux) os=linux ext=tar.gz ;;
+            macOS) os=darwin ext=tar.gz ;;
+            Windows) os=windows ext=zip ;;
+            *) echo "::error::No riskmap release for $RUNNER_OS_NAME."; exit 1 ;;
+          esac
+          case "$RUNNER_ARCH_NAME" in
+            X64) arch=amd64 ;;
+            ARM64) arch=arm64 ;;
+            *) echo "::error::No riskmap release for $RUNNER_ARCH_NAME."; exit 1 ;;
+          esac
+          name="riskmap_${VERSION}_${os}_${arch}"
+          url="https://github.com/jdde/riskmap/releases/download/v$VERSION"
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o "$name.$ext" "$url/$name.$ext"
+          curl -fsSL --retry 3 -o riskmap-checksums.txt "$url/checksums.txt"
+          # The archive must be listed with exactly this checksum.
+          expected=$(awk -v f="$name.$ext" '$2 == f { print $1 }' riskmap-checksums.txt)
+          if command -v sha256sum >/dev/null; then
+            actual=$(sha256sum "$name.$ext" | awk '{ print $1 }')
+          else
+            actual=$(shasum -a 256 "$name.$ext" | awk '{ print $1 }')
+          fi
+          if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+            echo "::error::The checksum of $name.$ext does not match checksums.txt of v$VERSION."
+            exit 1
+          fi
+          if [ "$ext" = zip ]; then
+            unzip -q -o "$name.$ext"
+          else
+            tar -xzf "$name.$ext"
+          fi
+          cp "$name"/riskmap* "$bin/"
+        fi
+        echo "$bin" >> "$GITHUB_PATH"
+
+    - name: Classify the change
+      id: run
+      shell: bash
+      env:
+        FAIL_ON: ${{ inputs.fail-on }}
+        BASE: ${{ inputs.base || github.event.pull_request.base.sha }}
+        HEAD_REF: ${{ inputs.head }}
+        ROOT: ${{ inputs.root }}
+      run: |
+        if [ -z "$BASE" ]; then
+          echo "::error::There is no pull request to take the base from. Set the input \"base\"."
+          exit 1
+        fi
+        source=(--base "$BASE")
+        if [ -n "$HEAD_REF" ]; then source+=(--head "$HEAD_REF"); fi
+        command=(classify)
+        if [ -n "$FAIL_ON" ]; then command=(check --fail-on "$FAIL_ON"); fi
+
+        result="$RUNNER_TEMP/riskmap-result.json"
+        set +e
+        # The messages for people come from the second run, with the report.
+        riskmap "${command[@]}" --root "$ROOT" "${source[@]}" > "$result" 2> /dev/null
+        code=$?
+        riskmap "${command[@]}" --format text --root "$ROOT" "${source[@]}" > "$RUNNER_TEMP/riskmap-report.txt" 2>&1
+        set -e
+
+        cat "$RUNNER_TEMP/riskmap-report.txt"
+        {
+          echo "### Riskmap"
+          echo '```'
+          cat "$RUNNER_TEMP/riskmap-report.txt"
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
+
+        # Exit code 2 leaves no JSON behind: wrong usage or a git error.
+        if [ -s "$result" ]; then
+          echo "result=$result" >> "$GITHUB_OUTPUT"
+          echo "status=$(jq -r '.status' "$result")" >> "$GITHUB_OUTPUT"
+          echo "risk=$(jq -r '.labels.risk // empty' "$result")" >> "$GITHUB_OUTPUT"
+          # Not "// empty": jq would drop false along with null.
+          echo "passed=$(jq -r 'if .check then .check.passed else empty end' "$result")" >> "$GITHUB_OUTPUT"
+        fi
+        exit "$code"

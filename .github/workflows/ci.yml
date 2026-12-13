@@ -23,14 +23,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        # Git Bash on Windows, so that every step reads the same everywhere.
+        shell: bash
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+      # On Windows git checks the files out with CRLF line endings, which
+      # gofmt would report. The format does not depend on the system.
       - name: Format
+        if: runner.os != 'Windows'
         run: test -z "$(gofmt -l .)"
       - name: Vet
         run: go vet ./...
@@ -63,5 +70,70 @@ jobs:
           CGO_ENABLED: "0"
         run: |
           for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
-            GOOS="${target%/*}" GOARCH="${target#*/}" go build -o /dev/null ./cmd/...
+            for cmd in riskmap riskmap-to-claude-approvals; do
+              GOOS="${target%/*}" GOARCH="${target#*/}" go build -o /dev/null "./cmd/$cmd"
+            done
           done
+
+  # actionlint checks the workflows, including the inputs they pass to
+  # action.yml, and their scripts with the shellcheck of the runner. It does
+  # not read the scripts of action.yml itself, so they get shellcheck on
+  # their own; yq is installed on the runner too.
+  lint:
+    name: Lint workflows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: actionlint
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+      - name: shellcheck action.yml
+        run: |
+          steps='.runs.steps | map(select(has("run")))'
+          count=$(yq "$steps | length" action.yml)
+          test "$count" -gt 0
+          for i in $(seq 0 $((count - 1))); do
+            echo "shellcheck: $(yq "$steps | .[$i].name" action.yml)"
+            { echo '#!/usr/bin/env bash'; yq "$steps | .[$i].run" action.yml; } | shellcheck -
+          done
+
+  # Runs the GitHub Action of this repository (action.yml) on the pull
+  # request: built from the source of the pull request, and downloaded from a
+  # published release, which tests the download and the checksum. The example
+  # project gives it a rule file; most pull requests leave it unchanged, so the
+  # change is empty there. Report-only: no level fails the job.
+  action:
+    name: Action (${{ matrix.version }}, ${{ matrix.os }})
+    if: github.event_name == 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, version: source }
+          - { os: ubuntu-latest, version: 0.2.0 }
+          - { os: macos-latest, version: 0.2.0 }
+          - { os: windows-latest, version: 0.2.0 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - id: riskmap
+        uses: ./
+        with:
+          version: ${{ matrix.version }}
+          root: tests/examples/nextjs-web
+          fail-on: ''
+      - name: Check the outputs
+        shell: bash
+        env:
+          STATUS: ${{ steps.riskmap.outputs.status }}
+          RISK: ${{ steps.riskmap.outputs.risk }}
+          RESULT: ${{ steps.riskmap.outputs.result }}
+        run: |
+          echo "status=$STATUS risk=$RISK result=$RESULT"
+          test "$STATUS" = ok
+          test -n "$RISK"
+          test -s "$RESULT"
