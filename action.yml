@@ -120,7 +120,7 @@ runs:
           esac
           name="riskmap_${VERSION}_${os}_${arch}"
           url="https://github.com/jdde/riskmap/releases/download/v$VERSION"
-          cd "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP" || exit 1
           curl -fsSL --retry 3 -o "$name.$ext" "$url/$name.$ext"
           curl -fsSL --retry 3 -o riskmap-checksums.txt "$url/checksums.txt"
           # The archive must be listed with exactly this checksum.

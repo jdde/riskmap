@@ -94,11 +94,12 @@ jobs:
           steps='.runs.steps | map(select(has("run")))'
           count=$(yq "$steps | length" action.yml)
           test "$count" -gt 0
-          # Every script is checked, so one run shows every finding.
+          # Every script is checked, so one run shows every finding. Each
+          # gets the options GitHub runs a bash step with.
           failed=0
           for i in $(seq 0 $((count - 1))); do
             echo "shellcheck: $(yq "$steps | .[$i].name" action.yml)"
-            { echo '#!/usr/bin/env bash'; yq "$steps | .[$i].run" action.yml; } | shellcheck - || failed=1
+            { printf '#!/usr/bin/env bash\nset -eo pipefail\n'; yq "$steps | .[$i].run" action.yml; } | shellcheck - || failed=1
           done
           exit "$failed"
 
