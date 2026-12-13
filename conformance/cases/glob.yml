@@ -1,0 +1,174 @@
+# Section 3: the glob dialect. Every case uses one rule file with a strict
+# default, so a path that a glob misses comes out "high".
+
+- name: "* stays in one segment"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: top
+          match: ["src/*.ts"]
+          labels: { risk: low }
+          reason: "Top level of src"
+  paths: ["src/a.ts", "src/lib/b.ts", "src/.ts"]
+  expect:
+    status: ok
+    labels: { risk: high }
+    paths:
+      - { path: "src/.ts", labels: { risk: low } }
+      - { path: "src/a.ts", labels: { risk: low }, because: [{ kind: rule, config: .riskmap.yml, rule: top, glob: "src/*.ts" }] }
+      - { path: "src/lib/b.ts", labels: { risk: high }, because: [{ kind: default, config: .riskmap.yml }] }
+
+- name: "** matches zero or more directories"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: index
+          match: ["src/**/index.ts"]
+          labels: { risk: low }
+          reason: "Index files"
+        - id: readme
+          match: ["**/README.md"]
+          labels: { risk: low }
+          reason: "Readmes at any depth"
+  paths: ["src/index.ts", "src/a/b/index.ts", "README.md", "docs/deep/README.md", "srcx/index.ts"]
+  expect:
+    status: ok
+    paths:
+      - { path: "README.md", labels: { risk: low } }
+      - { path: "docs/deep/README.md", labels: { risk: low } }
+      - { path: "src/a/b/index.ts", labels: { risk: low } }
+      - { path: "src/index.ts", labels: { risk: low } }
+      - { path: "srcx/index.ts", labels: { risk: high } }
+
+- name: "a/** matches what is below a, not a itself"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: docs
+          match: ["docs/**"]
+          labels: { risk: low }
+          reason: "Documentation"
+  paths: ["docs", "docs/a.md", "docs/x/y/z.md"]
+  expect:
+    paths:
+      - { path: "docs", labels: { risk: high } }
+      - { path: "docs/a.md", labels: { risk: low } }
+      - { path: "docs/x/y/z.md", labels: { risk: low } }
+
+- name: "a pattern without / only matches in the root"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: root-files
+          match: ["Makefile", "*.md"]
+          labels: { risk: low }
+          reason: "Files in the root"
+  paths: ["Makefile", "sub/Makefile", "a.md", "docs/a.md"]
+  expect:
+    paths:
+      - { path: "Makefile", labels: { risk: low } }
+      - { path: "a.md", labels: { risk: low } }
+      - { path: "docs/a.md", labels: { risk: high } }
+      - { path: "sub/Makefile", labels: { risk: high } }
+
+- name: "a leading dot is an ordinary character"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: low }
+      rules:
+        - id: env
+          match: ["*"]
+          labels: { risk: medium }
+          reason: "Anything in the root"
+        - id: yaml
+          match: ["**/*.yml"]
+          labels: { risk: high }
+          reason: "Configuration"
+  paths: [".env", ".github/workflows/ci.yml"]
+  expect:
+    paths:
+      - { path: ".env", labels: { risk: medium } }
+      - { path: ".github/workflows/ci.yml", labels: { risk: high } }
+
+- name: "case is significant"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: docs
+          match: ["docs/**", "*.MD"]
+          labels: { risk: low }
+          reason: "Documentation"
+  paths: ["Docs/a.md", "DOCS/a.md", "docs/a.md", "a.md", "b.MD"]
+  expect:
+    paths:
+      - { path: "DOCS/a.md", labels: { risk: high } }
+      - { path: "Docs/a.md", labels: { risk: high } }
+      - { path: "a.md", labels: { risk: high } }
+      - { path: "b.MD", labels: { risk: low } }
+      - { path: "docs/a.md", labels: { risk: low } }
+
+- name: "near misses"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: app
+          match: ["app/**", "docs/**"]
+          labels: { risk: low }
+          reason: "App and docs"
+  paths: ["app/a.ts", "appx/a.ts", "docs2/a.md", "my-docs/a.md", "x/app/a.ts"]
+  expect:
+    paths:
+      - { path: "app/a.ts", labels: { risk: low } }
+      - { path: "appx/a.ts", labels: { risk: high } }
+      - { path: "docs2/a.md", labels: { risk: high } }
+      - { path: "my-docs/a.md", labels: { risk: high } }
+      - { path: "x/app/a.ts", labels: { risk: high } }
+
+- name: "? matches one character, not a byte, and never /"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: one
+          match: ["?.md", "a?b"]
+          labels: { risk: low }
+          reason: "One character"
+  paths: ["a.md", "ab.md", "ü.md", "a/b", "axb"]
+  expect:
+    paths:
+      - { path: "a.md", labels: { risk: low } }
+      - { path: "a/b", labels: { risk: high } }
+      - { path: "ab.md", labels: { risk: high } }
+      - { path: "axb", labels: { risk: low } }
+      - { path: "ü.md", labels: { risk: low } }
+
+- name: "a pattern must match the whole path"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: lib
+          match: ["lib/*.go"]
+          labels: { risk: low }
+          reason: "Go code in lib"
+  paths: ["lib/a.go", "lib/a.go.orig", "x/lib/a.go"]
+  expect:
+    paths:
+      - { path: "lib/a.go", labels: { risk: low } }
+      - { path: "lib/a.go.orig", labels: { risk: high } }
+      - { path: "x/lib/a.go", labels: { risk: high } }

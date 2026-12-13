@@ -298,7 +298,8 @@ func TestValidated(t *testing.T) {
 			Failed []map[string]any `json:"failed"`
 		} `json:"tests"`
 	}
-	if err := json.Unmarshal(Validated(cfg, Policy{}, failures), &doc); err != nil {
+	errorFinding := []Finding{{Level: "error", Check: "unmatched-glob", File: ".riskmap.yml", Line: 3, Message: "m"}}
+	if err := json.Unmarshal(Validated(cfg, Policy{}, failures, errorFinding, 12), &doc); err != nil {
 		t.Fatal(err)
 	}
 	if doc.Status != "tests-failed" || doc.Rules != 2 || len(doc.Tests.Failed) != 2 {
@@ -312,8 +313,20 @@ func TestValidated(t *testing.T) {
 		t.Errorf("second failure = %v", doc.Tests.Failed[1])
 	}
 
-	// Without failures the list is written as [] and not as null.
-	if got := string(Validated(cfg, Policy{}, nil)); !strings.Contains(got, `"status": "ok"`) || !strings.Contains(got, `"failed": []`) {
-		t.Errorf("got:\n%s", got)
+	// Without failures the lists are written as [] and not as null.
+	got := string(Validated(cfg, Policy{}, nil, nil, 0))
+	for _, want := range []string{`"status": "ok"`, `"failed": []`, `"findings": []`, `"files": 0`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%s is missing in:\n%s", want, got)
+		}
+	}
+
+	// A finding at the level "error" fails, warnings and notes do not.
+	if got := string(Validated(cfg, Policy{}, nil, errorFinding, 1)); !strings.Contains(got, `"status": "findings-failed"`) {
+		t.Errorf("error finding:\n%s", got)
+	}
+	warning := []Finding{{Level: "warning", Check: "unmatched-glob", File: ".riskmap.yml", Message: "m"}}
+	if got := string(Validated(cfg, Policy{}, nil, warning, 1)); !strings.Contains(got, `"status": "ok"`) {
+		t.Errorf("warning:\n%s", got)
 	}
 }

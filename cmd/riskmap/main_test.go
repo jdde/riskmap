@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -136,7 +137,9 @@ tests:
     expect: { domain: [] }
 `)
 	code, stdout, stderr := invoke("", "validate", "--format", "text", "--root", dir)
-	want := `.riskmap.yml:13: test for "docs2/a.md": risk is high, expected low
+	// The directory holds no docs, which the check against the files notes.
+	want := `.riskmap.yml:7:13: warning: glob "docs/**" of rule "docs" matches no file
+.riskmap.yml:13: test for "docs2/a.md": risk is high, expected low
 .riskmap.yml:15: test for "docs/b.md": domain is [docs], expected []
 2 of 3 tests failed
 `
@@ -535,4 +538,196 @@ func TestDamagedRepository(t *testing.T) {
 			t.Errorf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
 		}
 	})
+}
+
+// writeFile writes one file below dir, creating its directories.
+func writeFile(t *testing.T, dir, name, content string) {
+	t.Helper()
+	path := filepath.Join(dir, filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const apiRules = `version: 1
+rules:
+  - id: handlers
+    match: ["src/**"]
+    labels: { risk: low }
+    reason: "Handlers of the API"
+tests:
+  - path: "src/a.go"
+    expect: { risk: low }
+`
+
+// Section 9: a .riskmap.yml in a subdirectory adds rules for the paths below
+// it.
+func TestPartialConfigsInWorkingDirectory(t *testing.T) {
+	dir := write(t, "version: 1\ndefault: { risk: high }\nrules: []\n")
+	writeFile(t, dir, "apps/api/.riskmap.yml", apiRules)
+
+	code, stdout, stderr := invoke("", "classify", "--root", dir, "apps/api/src/a.go")
+	if doc := decode(t, stdout); code != exitOK || doc.Labels["risk"] != "low" {
+		t.Errorf("exit %d, stderr %q, result %+v", code, stderr, doc)
+	}
+	for _, want := range []string{`"path": "apps/api/.riskmap.yml"`, `"config": "apps/api/.riskmap.yml"`} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("%s is missing in:\n%s", want, stdout)
+		}
+	}
+
+	code, stdout, stderr = invoke("", "validate", "--root", dir, "--format", "text")
+	if code != exitOK || !strings.HasPrefix(stdout, ".riskmap.yml and 1 partial config are valid: 1 rule, 1 test passed") {
+		t.Errorf("validate: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+
+	// A failing test of a partial config names its file; its path is
+	// relative to the directory of that file.
+	writeFile(t, dir, "apps/web/.riskmap.yml", "version: 1\nrules: []\ntests:\n  - path: src/a.go\n    expect: { risk: low }\n")
+	code, stdout, stderr = invoke("", "validate", "--root", dir)
+	if code != exitInvalid || !strings.Contains(stderr, `apps/web/.riskmap.yml:4: test for "src/a.go": risk is high, expected low`) ||
+		!strings.Contains(stdout, `"file": "apps/web/.riskmap.yml"`) {
+		t.Errorf("failing test: exit %d, stdout %s, stderr %q", code, stdout, stderr)
+	}
+
+	// An invalid partial config makes the result invalid.
+	writeFile(t, dir, "apps/web/.riskmap.yml", "version: 1\ndefault: { risk: low }\nrules: []\n")
+	code, stdout, _ = invoke("", "classify", "--root", dir, "apps/web/a.go")
+	if doc := decode(t, stdout); code != exitInvalid || doc.Status != "invalid-config" || doc.Errors[0]["file"] != "apps/web/.riskmap.yml" {
+		t.Errorf("invalid partial config: exit %d, result %+v", code, doc)
+	}
+}
+
+func TestDescribeFiles(t *testing.T) {
+	cases := map[string][]string{
+		".riskmap.yml is valid":                        {".riskmap.yml"},
+		".riskmap.yml and 1 partial config are valid":  {".riskmap.yml", "a/.riskmap.yml"},
+		".riskmap.yml and 2 partial configs are valid": {".riskmap.yml", "a/.riskmap.yml", "b/.riskmap.yml"},
+	}
+	for want, files := range cases {
+		if got := describeFiles(files); got != want {
+			t.Errorf("describeFiles(%q) = %q", files, got)
+		}
+	}
+}
+
+// A partial config is read from the base like the root file: one that the
+// change adds does not count for the change itself.
+func TestPartialConfigsFromBase(t *testing.T) {
+	dir, git := gitRepo(t)
+	writeFile(t, dir, "apps/api/.riskmap.yml", apiRules)
+	git("add", "--all")
+	git("commit", "--quiet", "-m", "rules for the API")
+	git("checkout", "--quiet", "-b", "feature")
+
+	writeFile(t, dir, "apps/api/src/a.go", "package api\n")
+	git("add", "--all")
+	git("commit", "--quiet", "-m", "handler")
+	code, stdout, stderr := invoke("", "classify", "--root", dir, "--base", "main")
+	if doc := decode(t, stdout); code != exitOK || doc.Labels["risk"] != "low" {
+		t.Errorf("rules of the base: exit %d, stderr %q, result %+v", code, stderr, doc)
+	}
+
+	writeFile(t, dir, "apps/web/.riskmap.yml", "version: 1\nrules: [{ match: [\"**\"], labels: { risk: low }, reason: \"Mine\" }]\n")
+	writeFile(t, dir, "apps/web/b.ts", "export {}\n")
+	git("add", "--all")
+	git("commit", "--quiet", "-m", "a partial config that lowers its own files")
+	code, stdout, _ = invoke("", "classify", "--root", dir, "--base", "main")
+	if doc := decode(t, stdout); code != exitOK || doc.Labels["risk"] != "high" || len(doc.Paths) != 3 {
+		t.Errorf("new partial config: exit %d, result %+v", code, doc)
+	}
+	var policy struct {
+		Policy struct {
+			Files []struct {
+				Path string `json:"path"`
+			} `json:"files"`
+		} `json:"policy"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &policy); err != nil {
+		t.Fatal(err)
+	}
+	var read []string
+	for _, f := range policy.Policy.Files {
+		read = append(read, f.Path)
+	}
+	if want := []string{".riskmap.yml", "apps/api/.riskmap.yml"}; !reflect.DeepEqual(read, want) {
+		t.Errorf("rule files read: %q, want %q", read, want)
+	}
+}
+
+// findingRules gives a finding of every kind in a directory that holds
+// docs/a.md and nothing else of interest.
+const findingRules = `version: 1
+default: { risk: medium }
+rules:
+  - id: docs
+    match: ["docs/**", "Docs/**"]
+    except: ["docs/x/**"]
+    labels: { risk: low }
+    reason: "Docs"
+  - id: markdown
+    match: ["**/*.md"]
+    labels: { risk: low }
+    reason: "Text"
+`
+
+func TestValidateFindings(t *testing.T) {
+	dir := write(t, findingRules)
+	writeFile(t, dir, "docs/a.md", "a\n")
+
+	// Notes are only counted, unless --notes asks for them.
+	code, stdout, stderr := invoke("", "validate", "--format", "text", "--root", dir)
+	warnings := `.riskmap.yml: warning: the default is risk "medium": a path that no rule names, such as a new kind of file, counts as less than "high"
+.riskmap.yml:5:24: warning: glob "Docs/**" of rule "docs" matches no file; it would match "docs/a.md" if case were ignored, and case counts
+`
+	if code != exitOK || stdout != ".riskmap.yml is valid: 2 rules, 0 tests passed, 2 files checked, 2 warnings, 3 notes (--notes lists them)\n" || stderr != warnings {
+		t.Errorf("exit %d, stdout %q, stderr:\n%s\nwant:\n%s", code, stdout, stderr, warnings)
+	}
+
+	code, stdout, stderr = invoke("", "validate", "--format", "text", "--notes", "--root", dir)
+	wantErr := warnings + `.riskmap.yml:6:14: note: exception "docs/x/**" of rule "docs" takes no file out of the rule
+.riskmap.yml:4: note: rule "docs" changes no result: every file it applies to gets the same labels or stricter ones from other rules
+.riskmap.yml:9: note: rule "markdown" changes no result: every file it applies to gets the same labels or stricter ones from other rules
+`
+	if code != exitOK || stdout != ".riskmap.yml is valid: 2 rules, 0 tests passed, 2 files checked, 2 warnings, 3 notes\n" || stderr != wantErr {
+		t.Errorf("--notes: exit %d, stdout %q, stderr:\n%s\nwant:\n%s", code, stdout, stderr, wantErr)
+	}
+
+	// The JSON has every finding, whatever --notes says.
+	code, stdout, stderr = invoke("", "validate", "--root", dir)
+	var doc struct {
+		Findings []struct {
+			Level string `json:"level"`
+		} `json:"findings"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil || code != exitOK || len(doc.Findings) != 5 || stderr != warnings {
+		t.Errorf("JSON: exit %d, %d findings, error %v, stderr:\n%s", code, len(doc.Findings), err, stderr)
+	}
+
+	code, stdout, stderr = invoke("", "validate", "--format", "text", "--strict", "--root", dir)
+	if code != exitInvalid || stdout != "" || !strings.Contains(stderr, ".riskmap.yml:5:24: error: glob") || !strings.HasSuffix(stderr, "\n1 error with --strict\n") {
+		t.Errorf("strict: exit %d, stdout %q, stderr:\n%s", code, stdout, stderr)
+	}
+
+	// Two errors are counted as such.
+	writeFile(t, dir, ".riskmap.yml", "version: 1\ndefault: { risk: high }\nrules: [{ match: [a, b], labels: { risk: low }, reason: X }]\n")
+	if code, _, stderr := invoke("", "validate", "--strict", "--root", dir); code != exitInvalid || !strings.HasSuffix(stderr, "\n2 errors with --strict\n") {
+		t.Errorf("two errors: exit %d, stderr:\n%s", code, stderr)
+	}
+}
+
+// The files of the directory cannot be listed: git knows the directory, but
+// its index is damaged.
+func TestValidateCannotListFiles(t *testing.T) {
+	dir, _ := gitRepo(t)
+	if err := os.WriteFile(filepath.Join(dir, ".git", "index"), []byte("damaged"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := invoke("", "validate", "--root", dir)
+	if code != exitUsage || stdout != "" || !strings.Contains(stderr, "riskmap: listing the files: ") {
+		t.Errorf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
 }

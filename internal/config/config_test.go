@@ -372,3 +372,118 @@ func TestSmallHelpers(t *testing.T) {
 		}
 	}
 }
+
+// A partial config that uses the dimensions of valid.
+const partial = `version: 1
+rules:
+  - id: docs
+    match: ["**/*.md"]
+    labels: { risk: medium, domain: [api] }
+    reason: "Docs of the API"
+tests:
+  - path: "README.md"
+    expect: { risk: medium }
+x-note: "extensions are allowed here too"
+`
+
+func TestLoad(t *testing.T) {
+	cfg, err := Load(map[string][]byte{
+		"apps/web/.riskmap.yml": []byte("version: 1\nrules: []\n"),
+		"apps/api/.riskmap.yml": []byte(partial),
+		".riskmap.yml":          []byte(valid),
+	})
+	if err != nil {
+		t.Fatalf("Load failed:\n%v", err)
+	}
+	if want := []string{".riskmap.yml", "apps/api/.riskmap.yml", "apps/web/.riskmap.yml"}; !reflect.DeepEqual(cfg.Files, want) {
+		t.Errorf("Files = %q, want %q", cfg.Files, want)
+	}
+	if len(cfg.Rules) != 3 || len(cfg.Tests) != 2 {
+		t.Fatalf("%d rules and %d tests, want 3 and 2", len(cfg.Rules), len(cfg.Tests))
+	}
+	// The root file comes first, and every entry knows where it is from.
+	if r := cfg.Rules[0]; r.File != ".riskmap.yml" || r.Dir != "" {
+		t.Errorf("first rule from %q in %q", r.File, r.Dir)
+	}
+	r := cfg.Rules[2]
+	if r.File != "apps/api/.riskmap.yml" || r.Dir != "apps/api" || r.ID != "docs" {
+		t.Errorf("partial rule: %+v", r)
+	}
+	if pos := r.Positions["**/*.md"]; pos != (Position{Line: 4, Column: 13}) {
+		t.Errorf("position of the glob: %+v", pos)
+	}
+	test := cfg.Tests[1]
+	if test.File != "apps/api/.riskmap.yml" || test.FullPath() != "apps/api/README.md" || cfg.Tests[0].FullPath() != "docs/a.md" {
+		t.Errorf("tests: %+v, %q", test, cfg.Tests[0].FullPath())
+	}
+	if _, present := cfg.Extensions["x-owner"]; !present || len(cfg.Extensions) != 1 {
+		t.Errorf("extensions of the root file: %v", cfg.Extensions)
+	}
+}
+
+func TestLoadInvalid(t *testing.T) {
+	cases := []struct {
+		name  string
+		files map[string]string
+		want  []string // one fragment per expected problem, in order
+	}{
+		{"no root file", map[string]string{"a/.riskmap.yml": partial},
+			[]string{".riskmap.yml: missing; partial configs need a rule file in the root", `a/.riskmap.yml:5:29: label "domain": no such dimension`}},
+		{"default and dimensions in a partial config", map[string]string{".riskmap.yml": valid, "a/.riskmap.yml": "version: 1\ndimensions: {}\ndefault: { risk: low }\nrules: []\n"},
+			[]string{`a/.riskmap.yml:2:1: "dimensions" is only allowed in the rule file in the root`, `a/.riskmap.yml:3:1: "default" is only allowed`}},
+		{"problems in several files, root first", map[string]string{".riskmap.yml": "version: 2\ndefault: { risk: high }\nrules: []\n", "b/.riskmap.yml": "rules: []\n", "a/.riskmap.yml": "version: 1\nrules: [{ match: [x], labels: { risk: urgent }, reason: R }]\n"},
+			[]string{".riskmap.yml:1:10: unsupported version 2", `a/.riskmap.yml:2:`, `b/.riskmap.yml:1:1: missing key "version"`}},
+		{"not a path of a partial config", map[string]string{".riskmap.yml": valid, "a/./.riskmap.yml": partial, "x.yml": partial},
+			[]string{"a/./.riskmap.yml: not a rule file in a subdirectory", "x.yml: not a rule file in a subdirectory"}},
+		{"partial config is not a mapping", map[string]string{".riskmap.yml": valid, "a/.riskmap.yml": "- 1\n"},
+			[]string{"a/.riskmap.yml:1:1: the rule file must be a mapping"}},
+		{"partial config is not YAML", map[string]string{".riskmap.yml": valid, "a/.riskmap.yml": "rules: [\n"},
+			[]string{"a/.riskmap.yml:1: YAML syntax error"}},
+		{"duplicate id within a partial config", map[string]string{".riskmap.yml": valid, "a/.riskmap.yml": "version: 1\nrules:\n  - { id: docs, match: [a], labels: { risk: low }, reason: A }\n  - { id: docs, match: [b], labels: { risk: low }, reason: B }\n"},
+			[]string{`a/.riskmap.yml:4:11: duplicate rule id "docs"`}},
+	}
+	for _, c := range cases {
+		files := map[string][]byte{}
+		for name, content := range c.files {
+			files[name] = []byte(content)
+		}
+		_, err := Load(files)
+		var invalid *InvalidError
+		if !errors.As(err, &invalid) {
+			t.Errorf("%s: got %v, want an *InvalidError", c.name, err)
+			continue
+		}
+		if len(invalid.Problems) != len(c.want) {
+			t.Errorf("%s: %d problems, want %d:\n%v", c.name, len(invalid.Problems), len(c.want), err)
+			continue
+		}
+		for i, want := range c.want {
+			if got := invalid.Problems[i].String(); !strings.Contains(got, want) {
+				t.Errorf("%s: problem %d is %q, want it to contain %q", c.name, i, got, want)
+			}
+		}
+	}
+}
+
+func TestRuleFileNames(t *testing.T) {
+	for path, want := range map[string]bool{
+		".riskmap.yml": true, "a/.riskmap.yml": true, "a/b/.riskmap.yml": true,
+		"a.riskmap.yml": false, ".riskmap.yaml": false, "a/.riskmap.yml/b": false, "": false,
+	} {
+		if got := IsRuleFile([]byte(path)); got != want {
+			t.Errorf("IsRuleFile(%q) = %v", path, got)
+		}
+	}
+	got := SortFiles([]string{"b/.riskmap.yml", "-x/.riskmap.yml", ".riskmap.yml", "a/.riskmap.yml"})
+	if want := []string{".riskmap.yml", "-x/.riskmap.yml", "a/.riskmap.yml", "b/.riskmap.yml"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("SortFiles = %q, want %q", got, want)
+	}
+	for _, name := range []string{"/.riskmap.yml", "a//.riskmap.yml", "../.riskmap.yml", "a/../b/.riskmap.yml"} {
+		if _, ok := partialDir(name); ok {
+			t.Errorf("partialDir(%q) accepted a path that is not written as a/b/c", name)
+		}
+	}
+	if got := Join("", "a"); got != "a" {
+		t.Errorf("Join = %q", got)
+	}
+}

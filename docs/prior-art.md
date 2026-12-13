@@ -1,14 +1,16 @@
 # Prior art: path-based risk and review classification
 
-As of: 2026-11-14. Working basis for the open standard (`.riskmap.yml`).
+As of: 2026-12-12. Working basis for the open standard (`.riskmap.yml`).
 
-**Important note on reliability:** Block A and block B were read in the original on 2026-11-16/17: code, config, tests and docs of the cloned default branches; nothing was executed. Blocks C, D and E still come from web search hits and their summaries and need to be checked against the original when going through them. Of the prior assumptions that were checked, about half were wrong in at least one point. `?` means: not discernible from the search hits.
+**Important note on reliability:** Block A and block B were read in the original on 2026-11-16/17: code, config, tests and docs of the cloned default branches; nothing was executed. Blocks C and D were first filled from web search hits; on 2026-12-12 every row was checked against its primary source (product documentation, the issue or pull request itself) and corrected where it was wrong. Block E was then brought in line with the checked rows. Of the prior assumptions that were checked, about half were wrong in at least one point. `?` means: not discernible from the sources.
+
+The survey lists 53 implementations in blocks A and B (A1 to A14 without A10, B1 to B40). 51 of them were read; A14 and B31 were not accessible (still 404 on 2026-12-12). The products of block C are not counted.
 
 Columns: **Config** = rule file, **Tiers** = value range, **Default** = tier for unmatched paths, **Notable** = what is worth looking at for the standard.
 
 ## A. Reusable tools and actions
 
-**Status: read in the original (2026-11-16), except A10 and A14.** The per-project profiles with details and `path:line` evidence are not part of this repository; they are in the git history (commit bb5d6a8).
+**Status: read in the original (2026-11-16), except A14, which is not accessible.** The number A10 is not assigned. The per-project profiles with details and `path:line` evidence are not part of this repository and were not published with it; commit `bb5d6a8`, which earlier versions of this file named as their location, is not in the public history.
 
 | # | Project | Config | Tiers | Combination per file | Default (unmatched) | Policy source | Notable | Weaknesses |
 |---|---|---|---|---|---|---|---|---|
@@ -28,7 +30,7 @@ Columns: **Config** = rule file, **Tiers** = value range, **Default** = tier for
 
 ## B. Repo-internal implementations
 
-**Status: all read in the original (2026-11-16/17), except B31.** The per-project profiles with details and `path:line` evidence are not part of this repository; they are in the git history (commit bb5d6a8). Of 40 entries, 27 are implemented on a main branch (some only advisory; B16 classifies CI areas instead of risk), 3 exist only in PRs or feature branches (B6, B22, B27), 9 are proposals or pure documents (B14, B20, B21, B23, B24, B25, B35, B37, B40), 1 is not accessible (B31).
+**Status: all read in the original (2026-11-16/17), except B31.** The per-project profiles are not published, as for block A. Of 40 entries, 27 are implemented on a main branch (some only advisory; B16 classifies CI areas instead of risk), 3 exist only in PRs or feature branches (B6, B22, B27), 9 are proposals or pure documents (B14, B20, B21, B23, B24, B25, B35, B37, B40), 1 is not accessible (B31).
 
 | # | Project | Implementation status | Config | Tiers | Combination per file | Default and error cases | Policy source | Notable |
 |---|---|---|---|---|---|---|---|---|
@@ -75,64 +77,69 @@ Columns: **Config** = rule file, **Tiers** = value range, **Default** = tier for
 
 ## C. Products with a similar function
 
+Checked against the product documentation on 2026-12-12. Common to C2 to C5: they do not classify by path alone. An AI review rates each pull request, and path rules add a cap, a block or an allowlist. Greptile's documentation says it plainly: "The risk level comes from what the code does, not from the file path."
+
 | # | Product | Approach | Notable |
 |---|---|---|---|
-| C1 | [Nx Owners](https://nx.dev/docs/reference/owners/overview) / [Conformance](https://20.nx.dev/nx-api/conformance) | Ownership in `nx.json`/`project.json`, compiled to CODEOWNERS | Matching via project tags instead of paths; `nx sync:check` in CI; requires a licence |
-| C2 | [Dash0 AutoMerge](https://www.dash0.com/docs/dash0/darkplane/automerge/key-concepts) | Path rules → Protected / Dry run / Auto-approve / Auto-merge | "Dry run" as a tier for rollout |
-| C3 | [CodeRabbit](https://docs.coderabbit.ai/pr-reviews/automatic-approvals) | Max. merge risk for approval, path/team overrides | PR branch cannot switch the permission back on; renames match old and new |
-| C4 | [cubic](https://docs.cubic.dev/ai-review/auto-approval) | Allowlist + never-auto-approve denylist | Denylist always wins |
-| C5 | [Greptile](https://www.greptile.com/docs/code-review/auto-approve-prs) | Risk ceiling + `includePaths` | All files must match |
-| C6 | [Graphite Protections](https://graphite.dev/docs/protections) | Mergeability by path, language, team | Replacement for CODEOWNERS/rulesets |
-| C7 | [Aviator FlexReview](https://docs.aviator.co/flexreview/how-to-guides/mandate-an-expert-approval) | Approval check by path | Mandatory expert per path |
-| C8 | [Gitar](https://www.sonarsource.com/developers/blueprints/gitar-risk-triage-and-cross-pr-analysis/) | `.gitar/config/risk.md` in plain text | Rule names path, kind of change and reason (cf. `reason`) |
-| C9 | [Unblocked](https://docs.getunblocked.com/code-review/risk-assessment) | Risk labels by agent | Labels as a query interface |
-| C10 | [Cursor Approval Agents](https://cursor.com/docs/approval-agents) | PR routing and approval by risk | ? |
-| C11 | Kubernetes/Prow and Chromium `OWNERS` | Distributed files per directory, inheritance upwards | Model for partial configs; `Owners-Override` as a regulated override |
-| C12 | SonarQube | Hotspot priority by rule category | No path criticality |
+| C1 | [Nx Owners](https://nx.dev/docs/reference/owners/overview) | Ownership in `nx.json`/`project.json` by project specifier (name, glob, `tag:`) and/or file glob, compiled to CODEOWNERS (GitHub, GitLab, Bitbucket) by `nx sync` | `nx sync:check` in CI; last match wins (CODEOWNERS), `project.json` beats `nx.json`; no default without `files: ["*"]`; optional `ensure-owners` conformance rule; MIT licence, no key needed (Nx 20 needed Powerpack) |
+| C2 | [Dash0 AutoMerge](https://www.dash0.com/docs/dash0/darkplane/automerge/key-concepts) | Path globs cap the level (Protected / Dry run / Auto-approve / Auto-merge), the repository mode is the default; an AI score against a threshold decides within the cap | Strictest wins per file and per pull request; configuration held in Dash0, a pull request cannot change it; renames checked under the old path; "Dry run" as a rollout tier; `*` stays in a segment, `**` crosses, case-sensitive; a criterion that fails to score fails closed |
+| C3 | [CodeRabbit](https://docs.coderabbit.ai/pr-reviews/approval-risk-limits) | AI merge risk per pull request up to `max_merge_risk`; overrides by path glob and/or GitHub team (looser, stricter or `enabled: false`) | Strictest matching override wins, `enabled: false` always wins; renames match old and new path; without a limit it approves "Critical"; a trusted pull request from the same repository is reviewed with the `.coderabbit.yaml` of its own branch, so changes to the limits apply to its own review (forks use the base; only GitHub Cloud can pin to the default branch); globs with `!`, case-insensitive |
+| C4 | [cubic](https://docs.cubic.dev/ai-review/auto-approval) | AI policy (low risk, custom prompt or always), gated by a path allowlist, a never-auto-approve denylist and attribute filters | Denylist always wins; every path, old rename paths included, must match the allowlist; shadow mode; configuration only from the default branch |
+| C5 | [Greptile](https://www.greptile.com/docs/code-review/auto-approve-prs) | AI risk level per pull request up to `riskCeiling`, plus `includePaths` / `excludePaths` | All files must match `includePaths`, any match of `excludePaths` blocks; renames count with both paths; without a ceiling it approves "Critical"; policy from the base branch ("A PR that edits `.greptile` cannot loosen the policy for itself"); beta |
+| C6 | Graphite Protections ([archived page](https://web.archive.org/web/20250708180326/https://graphite.dev/docs/protections)) | Merge requirements (CI checks, approval count, file approvers) by file path, author, labels, title, base branch | "Drop-in replacement" for CODEOWNERS and rulesets; all conditions must hold, override per rule; configured in the web UI; beta. The documentation page was removed between 2025-07 and 2025-12; current status unknown |
+| C7 | [Aviator FlexReview](https://docs.aviator.co/flexreview/concepts/validation-in-flexreview) | Approval check from `.aviator/OWNERS` (CODEOWNERS-like) | The earlier path-scoped approval check ([archived](https://web.archive.org/web/20240417131416/https://docs.aviator.co/flexreview/how-to-guides/mandate-an-expert-approval)) was deprecated in 2024; its "expert" was computed from file history and complexity, not named per path. Now all matching teams own a file, the longest path is the direct owner, override by comment, starts read-only |
+| C8 | [Gitar](https://docs.gitar.ai/features/code-review/risk-triage) (part of Sonar since 2026-05) | `.gitar/config/risk.md`, prose read by an AI, plus organisation instructions in the web app | Rule names path, kind of change and reason (cf. `reason`); a repository can only raise; the policy of the target branch applies and a pull request may only add to it; a failure gives High |
+| C9 | [Unblocked](https://docs.getunblocked.com/code-review/risk-assessment) | `.unblocked/risk-policies.yaml`: criteria in prose map to a risk level, judged by the AI review; GitHub label `risk: <level>` | Five levels; the strictest matching policy wins; policy from the default branch; no path field |
+| C10 | [Cursor PR Routing & Approval](https://docs.grok.com/build/agents-window/approval-agents) (now under Grok Build) | Routing and approval of pull requests by an AI risk score up to a threshold | Prose `APPROVAL_POLICY.md` per directory: the nearest applies first, parents still apply, unclear means stricter; a changed policy is judged by its base version; it approves, but does not block by default |
+| C11 | Kubernetes/Prow [OWNERS](https://www.kubernetes.dev/docs/guide/owners/) and Chromium [OWNERS](https://chromium.googlesource.com/chromium/src/+/HEAD/docs/code_reviews.md) | An OWNERS file per directory; owners of parent directories apply too; read from the base or destination branch | Model for partial configs with a caveat: a nested file adds owners, but `no_parent_owners` / `set noparent` replaces them, which is not monotonic in Riskmap's sense; `Owners-Override` as a regulated override; unowned paths fail open |
+| C12 | [SonarQube](https://docs.sonarsource.com/sonarqube-server/user-guide/security-hotspots) | Hotspot priority by rule category (hotspots are being phased out as of 2026.5) | No path criticality; paths only include or exclude files or rules |
 
 ## D. Documented bugs and pitfalls (for conformance tests)
 
+D1, D2, D4, D8 and D9 were checked against the issues and their fixes on 2026-12-12. D1, D4 and D9 were filed by an AI agent (`hive-worker-bee[bot]`), each with a reproduction and a merged fix.
+
 | # | Pitfall | Source |
 |---|---|---|
-| D1 | Rename: a moved high file is evaluated only by its new path (missing `--no-renames`) | [Tim-van-Oudheusden/website #859](https://github.com/Tim-van-Oudheusden/website/issues/859) |
-| D2 | Empty path set yields the lowest tier (fail open) | [klausi3D/godotGS #812](https://github.com/klausi3D/godotGS/issues/812) |
+| D1 | Rename: a moved high file is evaluated only by its new path (`git diff` without `--no-renames`) | [Tim-van-Oudheusden/website #859](https://github.com/Tim-van-Oudheusden/website/issues/859), fix [#861](https://github.com/Tim-van-Oudheusden/website/pull/861) |
+| D2 | Empty path set yields the lowest tier instead of the default (fail open); triggered by uncommitted work, an unresolvable base or a shallow clone, not by an ordinary pull request | [klausi3D/godotGS #812](https://github.com/klausi3D/godotGS/issues/812), fix [#886](https://github.com/klausi3D/godotGS/pull/886) |
 | D3 | File list truncated (GitHub API limit 3000) | A1, B6, B7, B13 |
-| D4 | Git-quoted paths (non-ASCII, special characters) match no rule, missing `-z` | [MinimalUI #177](https://github.com/Tim-van-Oudheusden/MinimalUI/issues/177), [#193](https://github.com/Tim-van-Oudheusden/MinimalUI/issues/193) |
+| D4 | Git-quoted paths (non-ASCII, `"`, `\`, control characters) match no rule and fall to the default (`git diff` without `-z`); `core.quotePath=false` is no fix, because git still quotes `"`, `\`, tab and line break | [MinimalUI #177](https://github.com/Tim-van-Oudheusden/MinimalUI/issues/177), [#193](https://github.com/Tim-van-Oudheusden/MinimalUI/issues/193); fixes [#178](https://github.com/Tim-van-Oudheusden/MinimalUI/pull/178) (`-z`), [#194](https://github.com/Tim-van-Oudheusden/MinimalUI/pull/194) (decode the quoting) |
 | D5 | A crash of the classifier lets a high PR through | B34 |
 | D6 | `.env*` matches only in the root with minimatch; dotfiles need the `dot` option; case sensitivity | B1 |
 | D7 | A broad low glob (`**/*_test.go`, `**/*.md`) pulls sensitive files down when "highest wins" is missing | B1 |
-| D8 | Agent instruction files (`CLAUDE.md`) count as docs and bypass the security lane | CI lane PRs, e.g. [arcforgelabs/flow #498](https://github.com/arcforgelabs/flow/pull/498) |
-| D9 | Default "medium" is later merged without review | Dailies #347 |
-| D10 | Policy read from the PR head, PR loosens its own rules; `pull_request_target` risk | B5 |
+| D8 | Agent instruction files (`CLAUDE.md`, `AGENTS.md`, `SKILL.md`) count as prose via `*.md` and skip review entirely | [andrei-shtanakov/devtools #265](https://github.com/andrei-shtanakov/devtools/issues/265), fix [#270](https://github.com/andrei-shtanakov/devtools/pull/270). The source named here before (arcforgelabs/flow #498) is a design change, not this bug |
+| D9 | The tier later became a merge gate; the `medium` default, meant as "real review", now merges unreviewed | [Tim-van-Oudheusden/Dailies #347](https://github.com/Tim-van-Oudheusden/Dailies/issues/347) (an issue), fix [#356](https://github.com/Tim-van-Oudheusden/Dailies/pull/356); the same class recurred in MinimalUI #345/#346, website #1212/#1213 and Dailies #373 |
+| D10 | Policy read from the PR head, PR loosens its own rules; `pull_request_target` risk. A variant: the policy is pinned to the base SHA, but the classifier itself runs from the head | B5; [klausi3D/godotGS #1167](https://github.com/klausi3D/godotGS/issues/1167) (open) |
 | D11 | Non-blocking reviews are overtaken by the merge | B11 |
 | D12 | Approvals on an old commit keep counting | A2, B5, B23 |
 
 ## E. Feature catalogue to go through
 
-Candidates for the standard, with the implementations where they can be studied.
+Candidates for the standard, with the implementations where they can be studied. Brought in line with the rows of blocks A to D on 2026-12-12; the pointers to A14 (not accessible), to B1 for content rules (there they are only YAML comments) and to B23 (a proposal without anything new) were dropped.
 
 | Feature | Look at |
 |---|---|
-| Fail-closed default | B1, B2, B13, B24 |
-| Highest tier wins / merge instead of first match | A1, A4, B1, B6 |
-| Policy from the base ref, self-protection of the rule file | B2, B3, B4, B5, B22, A14 |
-| Several label dimensions (risk + domain/area) | B8, B4, B13 |
-| Audiences / specialists | B13, A9, B1 (QA vs. security) |
-| Separation of classification ↔ decision | A12, B8 |
-| Reason per rule | C8, B2 (sticky comment) |
-| Exceptions in rules (`except`) | A4, C3 (`!` globs) |
-| Minimum tier (floor) instead of a fixed tier; AI may only raise | B20, A13, A14 |
-| Content-based escalation in addition to the path | B1 |
-| Tier for the irreversible | A4 ("one-way-door") |
-| Manual override, regulated | B8, B5 (admin on head SHA), C11 |
+| Fail-closed default | B1, B5, B13, B22, B29 |
+| Highest tier wins / merge instead of first match | A1, A4, A6, B1, B3, B6 |
+| Policy from the base ref | A6, B3, B4, B28, B32, B33, C5 |
+| Self-protection of the rule file | A2, A6, B1, B2, B3, B39 |
+| Several label dimensions (risk + domain/area) | B10, B13, B17, B29, B38 |
+| Audiences / specialists | B13, A9, B11 (`lens`), B32 (roles) |
+| Separation of classification ↔ decision | A12, B8, B38 |
+| Reason per rule | C8, B2 (sticky comment), B3 (`why`) |
+| Exceptions in rules (`except`) | A4, B6 (`LOW_EXCEPT`), B11 (`exclude`), C3 (`!` globs) |
+| Minimum tier (floor) instead of a fixed tier; AI may only raise | A2, A13, B12, B20, C8 |
+| Content-based escalation in addition to the path | A4 (`lines`), A6, B8, B10, B24 |
+| Tier for the irreversible | A4 ("one-way-door"), A2 (`CRITICAL`) |
+| Manual override, regulated | B5 (admin on head SHA), B12 (waiver by owner), C11 (`Owners-Override`) |
 | Renames, empty/truncated list, special characters | D1–D4 |
 | Schema versioning and migration | B3 |
-| Org-wide reuse (central workflow) | B1, B3, B15, B34 |
-| Monorepo: project tags, distributed configs | C1, C11 |
-| Rollout mode (dry run, measurement phase) | C2, B27 |
-| Maintenance effort of the rule list | B36 |
+| Org-wide reuse (central workflow) | B1, B3, B15, B32, B34 |
+| Monorepo: project tags, distributed configs | C1, C10, C11 |
+| Rollout mode (dry run, shadow, report-only) | B8, B25, C2, C4 |
+| Maintenance effort of the rule list | B14, B36 |
 | Output as labels vs. status check vs. comment | B6, A2, B2 |
-| Approvals bound to head SHA | A2, B5, B23 |
+| Approvals bound to head SHA | A2, A4, B5, B12, B22 |
 
 ## F. Findings from the originals read (block A, B2–B5)
 
@@ -160,7 +167,7 @@ Candidates for the standard, with the implementations where they can be studied.
 | | Base/target branch tip | A2, A5, A7, B5 |
 | | Default branch tip | B2, A4 (auto-merge) |
 | | PR head | A3, A12, A11 (under `pull_request`) |
-| Self-protection of the rule file | hard-coded | A2, A6, B2, B3 (org floor) |
+| Self-protection of the rule file | hard-coded | A2, A6, B2, B3 (org floor); in round 2 also A13, B1, B34, B39 |
 | | only via a rule in the file | A5, B4, B5 |
 | | none | A1, A3, A4, A7 |
 | Missing rule file | error / highest tier | A2, B5 |
@@ -226,7 +233,7 @@ Candidates for the standard, with the implementations where they can be studied.
 
 ### Recurring mistakes
 
-- **Empty file list yields the lowest tier** in B4, B9, B11, B15, B18, B27, B30, B32 as well as A3, A4, A6, A12. This is the most common fail-open case.
+- **Empty file list yields the lowest tier** in B4, B9, B11, B15, B18, B27, B30 as well as A3, A4, A6, A12: eleven implementations. This is the most common fail-open case. B32 was counted here before; there an empty list gives A, which is its strictest tier.
 - **First match** in B2, B4, B7, B15, B17, B18, B30 and A3. There the order of the rules carries the security.
 - **Markdown as a rule source is evaluated nowhere** (B19, B20, B21): only the model or a test reads it.
 - **Docs claim more than the code** in A12, B38, B5, A11, B15.
@@ -237,7 +244,7 @@ Candidates for the standard, with the implementations where they can be studied.
 ### Corrections to the sources of our own design decisions
 
 - **HeddleCo/heddle #2114:** The issue only says "whoever touches the rule file is high". Evaluation with rules from the base branch is not stated there; it is evidenced in B3, B4, B9, B28, B32, B33, A6.
-- **Tim-van-Oudheusden/Dailies #347:** It was fixed by adding high rules. The default for unmatched paths is still medium and is merged automatically.
+- **Tim-van-Oudheusden/Dailies #347** (an issue, not a pull request): once the merge queue (#305) merged everything below high without review, the medium default let gate configuration merge unreviewed. It was fixed by adding high rules (#356). The default for unmatched paths is still medium and merges automatically; the policy now requires a high rule for every new gate file.
 - **jblossey/houserules #73:** Evaluation currently uses the rules from the head; base evaluation is named as open there.
 
 ### Counterargument

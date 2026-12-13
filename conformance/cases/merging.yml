@@ -1,0 +1,194 @@
+# Sections 2.2 and 5: every matching rule counts, per dimension the strictest
+# value wins, and the order of rules, files and paths has no meaning.
+
+- name: "a broad mild rule before a narrow strict rule"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: src
+          match: ["src/**"]
+          labels: { risk: low }
+          reason: "Source"
+        - id: payments
+          match: ["src/payments/**"]
+          labels: { risk: high }
+          reason: "Money"
+  paths: ["src/payments/charge.ts"]
+  expect: &broad-and-narrow
+    status: ok
+    labels: { risk: high }
+    paths:
+      - path: "src/payments/charge.ts"
+        labels: { risk: high }
+        because:
+          - { kind: rule, config: .riskmap.yml, rule: payments, glob: "src/payments/**", reason: "Money" }
+          - { kind: rule, config: .riskmap.yml, rule: src, glob: "src/**", reason: "Source" }
+
+- name: "the same rules in the other order give the same result"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: payments
+          match: ["src/payments/**"]
+          labels: { risk: high }
+          reason: "Money"
+        - id: src
+          match: ["src/**"]
+          labels: { risk: low }
+          reason: "Source"
+  paths: ["src/payments/charge.ts"]
+  expect: *broad-and-narrow
+
+- name: "sets form the union, flags are or-ed, ordered dimensions take the maximum"
+  files:
+    .riskmap.yml: |
+      version: 1
+      dimensions:
+        domain:    { type: set }
+        protected: { type: flag }
+        data:      { type: ordered, values: [public, internal, personal] }
+      default: { risk: high }
+      rules:
+        - id: a
+          match: ["app/**"]
+          labels: { risk: low, domain: [web, billing], protected: false, data: personal }
+          reason: "A"
+        - id: b
+          match: ["app/billing/**"]
+          labels: { risk: medium, domain: [billing, api], protected: true, data: internal }
+          reason: "B"
+  paths: ["app/billing/x.ts", "app/y.ts"]
+  expect:
+    status: ok
+    dimensions:
+      data: { type: ordered, values: [public, internal, personal] }
+      domain: { type: set }
+      protected: { type: flag }
+      risk: { type: ordered, values: [low, medium, high] }
+    labels: { risk: medium, domain: [api, billing, web], protected: true, data: personal }
+    paths:
+      - path: "app/billing/x.ts"
+        labels: { risk: medium, domain: [api, billing, web], protected: true, data: personal }
+      - path: "app/y.ts"
+        labels: { risk: low, domain: [billing, web], protected: false, data: personal }
+
+- name: "a dimension that no matching rule names has no value"
+  files:
+    .riskmap.yml: |
+      version: 1
+      dimensions:
+        domain: { type: set }
+        owned:  { type: flag }
+      default: { risk: high, domain: [unknown] }
+      rules:
+        - id: tagged
+          match: ["lib/**"]
+          labels: { domain: [lib] }
+          reason: "Only a domain"
+  paths: ["lib/a.dart"]
+  expect:
+    status: ok
+    labels: { domain: [lib], owned: false }
+    paths:
+      - { path: "lib/a.dart", labels: { domain: [lib], owned: false } }
+
+- name: "the change gets the strictest value over all paths"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: medium }
+      rules:
+        - id: docs
+          match: ["docs/**"]
+          labels: { risk: low }
+          reason: "Docs"
+  paths: ["docs/a.md", "main.go"]
+  expect:
+    labels: { risk: medium }
+    paths:
+      - { path: "docs/a.md", labels: { risk: low } }
+      - { path: "main.go", labels: { risk: medium }, because: [{ kind: default, config: .riskmap.yml }] }
+
+- name: "an exception only applies to its own rule"
+  files:
+    .riskmap.yml: |
+      version: 1
+      dimensions:
+        domain: { type: set }
+      default: { risk: high }
+      rules:
+        - id: docs
+          match: ["docs/**"]
+          except: ["docs/generated/**"]
+          labels: { risk: low, domain: [docs] }
+          reason: "Docs"
+        - id: markdown
+          match: ["**/*.md"]
+          labels: { risk: medium }
+          reason: "Text"
+  paths: ["docs/a.md", "docs/generated/b.md", "docs/generated/c.txt"]
+  expect:
+    paths:
+      - path: "docs/a.md"
+        labels: { risk: medium, domain: [docs] }
+        because:
+          - { kind: rule, rule: docs, glob: "docs/**" }
+          - { kind: rule, rule: markdown, glob: "**/*.md" }
+      - path: "docs/generated/b.md"
+        labels: { risk: medium, domain: [] }
+        because: [{ kind: rule, rule: markdown }]
+      - path: "docs/generated/c.txt"
+        labels: { risk: high, domain: [] }
+        because: [{ kind: default }]
+
+- name: "a path given twice appears once"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules: []
+  paths: ["b", "a", "b"]
+  expect:
+    paths:
+      - { path: "a" }
+      - { path: "b" }
+
+- name: "a rule without id is named by its index"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - match: ["a/**"]
+          labels: { risk: low }
+          reason: "First"
+        - match: ["a/b/**"]
+          labels: { risk: medium }
+          reason: "Second"
+  paths: ["a/b/c"]
+  expect:
+    paths:
+      - path: "a/b/c"
+        labels: { risk: medium }
+        because:
+          - { kind: rule, rule: "0", reason: "First" }
+          - { kind: rule, rule: "1", reason: "Second" }
+
+- name: "the first matching glob of a rule is named in the trace"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: text
+          match: ["**/*.md", "docs/**"]
+          labels: { risk: low }
+          reason: "Text"
+  paths: ["docs/a.md"]
+  expect:
+    paths:
+      - { path: "docs/a.md", because: [{ kind: rule, rule: text, glob: "**/*.md" }] }

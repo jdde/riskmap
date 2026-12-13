@@ -1,0 +1,43 @@
+# Hooks for the pre-commit framework (https://pre-commit.com). pre-commit
+# builds riskmap from this repository with Go ("go install ./..."), at the tag
+# given as "rev". In a .pre-commit-config.yaml:
+#
+#   repos:
+#     - repo: https://github.com/jdde/riskmap
+#       rev: v0.3.0
+#       hooks:
+#         - id: riskmap-validate
+#         - id: riskmap-check
+#           args: [--fail-on, high]
+#
+# The hooks run in the root of the repository, where the .riskmap.yml is.
+
+# Checks the rule files and runs their tests whenever one of them changes.
+- id: riskmap-validate
+  name: riskmap validate
+  description: Check the .riskmap.yml files and run their tests.
+  entry: riskmap validate --format text
+  language: golang
+  files: (^|/)\.riskmap\.yml$
+  pass_filenames: false
+
+# Prints the risk of what is staged, and never fails unless the rule file is
+# missing or invalid.
+- id: riskmap-classify
+  name: riskmap classify
+  description: Show the risk of the staged files.
+  entry: riskmap classify --format text --staged
+  language: golang
+  pass_filenames: false
+  always_run: true
+  verbose: true
+
+# Fails a commit whose staged files reach a risk level: high, unless args
+# names another one with --fail-on.
+- id: riskmap-check
+  name: riskmap check
+  description: Fail a commit whose staged files reach a risk level.
+  entry: riskmap check --format text --staged
+  language: golang
+  pass_filenames: false
+  always_run: true
