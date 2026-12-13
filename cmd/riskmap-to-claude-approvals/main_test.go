@@ -34,7 +34,7 @@ func TestExport(t *testing.T) {
 	}
 	for _, want := range []string{
 		"version: 1\nmode: observe\n",
-		`paths: ["docs/**", "README.md"]` + "\n    verdict: { claude: approves, seats: 1 }",
+		`paths: ["docs/**", "README.md", "!docs"]` + "\n    verdict: { claude: approves, seats: 1 }",
 		`      - "!src/**/*.test.tsx"`,
 	} {
 		if !strings.Contains(stdout, want) {
@@ -111,5 +111,124 @@ func TestRuleFileProblems(t *testing.T) {
 	code, stdout, stderr = invoke("--root", dir)
 	if code != exitUsage || stdout != "" || stderr == "" {
 		t.Errorf("unreadable: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+// writeFiles creates a directory with the given files, keyed by their path
+// with "/", and returns its path.
+func writeFiles(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, content := range files {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+const withSettings = `version: 1
+default: { risk: high }
+rules:
+  - id: docs
+    match: ["docs/*.md"]
+    labels: { risk: low }
+    reason: "Docs"
+x-claude-approvals:
+  verdicts: { low: "comments:1" }
+  enforce: true
+`
+
+func TestSettingsInRuleFile(t *testing.T) {
+	dir := write(t, withSettings)
+	code, stdout, stderr := invoke("--root", dir)
+	if code != exitOK || strings.Contains(stdout, "mode: observe") || !strings.Contains(stdout, "verdict: { claude: comments, seats: 1 }") {
+		t.Errorf("settings: exit %d, stderr %q, stdout:\n%s", code, stderr, stdout)
+	}
+
+	// Options on the command line win.
+	code, stdout, _ = invoke("--root", dir, "--enforce=false", "--verdict", "low=approves:1")
+	if code != exitOK || !strings.Contains(stdout, "mode: observe") || !strings.Contains(stdout, "verdict: { claude: approves, seats: 1 }") {
+		t.Errorf("options: exit %d, stdout:\n%s", code, stdout)
+	}
+
+	// Settings that cannot be read make the rule file unusable here.
+	code, stdout, stderr = invoke("--root", write(t, "version: 1\ndefault: { risk: high }\nrules: []\nx-claude-approvals: { enforce: maybe }\n"))
+	if code != exitInvalid || stdout != "" || !strings.Contains(stderr, ".riskmap.yml:4:") {
+		t.Errorf("bad settings: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestPartialConfigs(t *testing.T) {
+	dir := writeFiles(t, map[string]string{
+		".riskmap.yml": "version: 1\ndefault: { risk: high }\nrules: []\n",
+		"apps/web/.riskmap.yml": `version: 1
+rules:
+  - id: styles
+    match: ["**/*.css"]
+    labels: { risk: low }
+    reason: "Styles"
+`,
+	})
+	code, stdout, stderr := invoke("--root", dir)
+	if code != exitOK || !strings.Contains(stdout, `paths: ["apps/web/**/*.css"]`) || !strings.Contains(stdout, `riskmap rule \"styles\" in apps/web/.riskmap.yml`) {
+		t.Errorf("exit %d, stderr %q, stdout:\n%s", code, stderr, stdout)
+	}
+
+	// A partial config that is invalid makes the whole set invalid.
+	bad := writeFiles(t, map[string]string{
+		".riskmap.yml":   "version: 1\ndefault: { risk: high }\nrules: []\n",
+		"a/.riskmap.yml": "version: 1\ndefault: { risk: low }\nrules: []\n",
+	})
+	code, stdout, stderr = invoke("--root", bad)
+	if code != exitInvalid || stdout != "" || !strings.Contains(stderr, "a/.riskmap.yml:2:1:") {
+		t.Errorf("invalid partial: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+
+	// A directory whose name cannot be written as a pattern.
+	star := writeFiles(t, map[string]string{
+		".riskmap.yml":     "version: 1\ndefault: { risk: high }\nrules: []\n",
+		"a*b/.riskmap.yml": "version: 1\nrules: [{ match: [x], labels: { risk: low }, reason: X }]\n",
+	})
+	code, stdout, stderr = invoke("--root", star)
+	if code != exitInvalid || stdout != "" || !strings.Contains(stderr, `the directory "a*b"`) {
+		t.Errorf("star: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestCheck(t *testing.T) {
+	dir := write(t, withSettings)
+	_, policy, _ := invoke("--root", dir)
+	target := filepath.Join(dir, "approvals.yml")
+
+	// Missing.
+	code, stdout, stderr := invoke("--root", dir, "--check", target)
+	if code != exitStale || stdout != "" || !strings.Contains(stderr, "does not exist") {
+		t.Errorf("missing: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+
+	// Up to date.
+	if err := os.WriteFile(target, []byte(policy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr = invoke("--root", dir, "--check", target)
+	if code != exitOK || stdout != "" || !strings.Contains(stderr, "is up to date") {
+		t.Errorf("up to date: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+
+	// Out of date: here because an option asks for something else.
+	code, stdout, stderr = invoke("--root", dir, "--code-review", "--check", target)
+	if code != exitStale || stdout != "" || !strings.Contains(stderr, "is out of date") {
+		t.Errorf("stale: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+
+	// Not readable: a directory.
+	code, _, stderr = invoke("--root", dir, "--check", dir)
+	if code != exitUsage || stderr == "" {
+		t.Errorf("unreadable: exit %d, stderr %q", code, stderr)
 	}
 }

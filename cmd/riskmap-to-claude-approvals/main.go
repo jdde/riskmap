@@ -12,10 +12,10 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path/filepath"
 
 	"github.com/jdde/riskmap/internal/config"
 	"github.com/jdde/riskmap/internal/export/claudeapprovals"
+	"github.com/jdde/riskmap/internal/input"
 )
 
 // version is replaced at build time, as in cmd/riskmap.
@@ -23,9 +23,10 @@ var version = "dev"
 
 // Exit codes, the same as those of riskmap.
 const (
-	exitOK      = 0 // the policy was written
+	exitOK      = 0 // the policy was written, or --check found it up to date
 	exitInvalid = 1 // no rule file or an invalid one
 	exitUsage   = 2 // wrong arguments or a file could not be read
+	exitStale   = 3 // --check: the policy file differs from what would be written
 )
 
 const usage = `riskmap-to-claude-approvals (beta) writes a policy file for Claude Approvals
@@ -33,8 +34,11 @@ from a .riskmap.yml. The result is a starting point to edit by hand.
 
 Usage:
   riskmap-to-claude-approvals [OPTIONS] > .claude/approvals.yml
+  riskmap-to-claude-approvals [OPTIONS] --check .claude/approvals.yml
 
-The policy goes to standard output, warnings go to standard error.
+The policy goes to standard output, warnings go to standard error. Rules of
+partial configs (a .riskmap.yml in a subdirectory) become rules of the one
+policy file in the root.
 
 Options:
   --root DIR
@@ -51,13 +55,25 @@ Options:
       the default branch.
   --code-review
       Name Claude's Code Review on every rule. These reviews are billed.
+  --check FILE
+      Write nothing. Compare FILE with the policy that would be written, and
+      exit with 3 if they differ. For CI, when the file is not edited by hand.
   --version
       Print the version.
 
+The same settings can live in the .riskmap.yml, where the rule file's own
+protection covers them. Options on the command line win over them:
+
+  x-claude-approvals:
+    verdicts: { low: "approves:1", medium: "comments:2", high: "comments:3" }
+    enforce: false
+    code-review: false
+
 Exit codes:
-  0  the policy was written
-  1  the .riskmap.yml is missing or invalid
+  0  the policy was written, or --check found FILE up to date
+  1  the .riskmap.yml is missing or invalid, or cannot be translated
   2  wrong usage or a file could not be read
+  3  --check: FILE is missing or differs
 `
 
 func main() {
@@ -73,6 +89,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	enforce := flags.Bool("enforce", false, "")
 	codeReview := flags.Bool("code-review", false, "")
 	showVersion := flags.Bool("version", false, "")
+	check := flags.String("check", "", "")
 	verdicts := map[string]claudeapprovals.Verdict{}
 	// Go note: flags.Func calls the function for every --verdict on the
 	// command line, so the option can be repeated.
@@ -100,30 +117,69 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return exitOK
 	}
 
-	file := filepath.Join(*root, config.FileName)
-	data, err := os.ReadFile(file)
-	if errors.Is(err, fs.ErrNotExist) {
-		fmt.Fprintf(stderr, "%s: no %s in %s\n", name, config.FileName, *root)
-		return exitInvalid
-	}
+	files, err := input.RuleFilesInDir(*root)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", name, err)
 		return exitUsage
 	}
-	cfg, err := config.Parse(config.FileName, data)
+	if files == nil {
+		fmt.Fprintf(stderr, "%s: no %s in %s\n", name, config.FileName, *root)
+		return exitInvalid
+	}
+	cfg, err := config.Load(files)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return exitInvalid
 	}
 
-	policy, warnings := claudeapprovals.Generate(cfg, claudeapprovals.Options{
-		Verdicts:   verdicts,
-		Enforce:    *enforce,
-		CodeReview: *codeReview,
+	// The settings in the rule file, then the options given on the command
+	// line on top.
+	opt, err := claudeapprovals.Settings(cfg)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return exitInvalid
+	}
+	if opt.Verdicts == nil {
+		opt.Verdicts = map[string]claudeapprovals.Verdict{}
+	}
+	for level, v := range verdicts {
+		opt.Verdicts[level] = v
+	}
+	// Go note: Visit calls the function only for the options that were given.
+	flags.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "enforce":
+			opt.Enforce = *enforce
+		case "code-review":
+			opt.CodeReview = *codeReview
+		}
 	})
+
+	policy, warnings, err := claudeapprovals.Generate(cfg, opt)
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: %v\n", name, err)
+		return exitInvalid
+	}
 	for _, w := range warnings {
 		fmt.Fprintf(stderr, "%s: warning: %s\n", name, w)
 	}
-	fmt.Fprint(stdout, policy)
+	if *check == "" {
+		fmt.Fprint(stdout, policy)
+		return exitOK
+	}
+
+	current, err := os.ReadFile(*check)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		fmt.Fprintf(stderr, "%s: %s does not exist; write it with: %s > %s\n", name, *check, name, *check)
+		return exitStale
+	case err != nil:
+		fmt.Fprintf(stderr, "%s: %v\n", name, err)
+		return exitUsage
+	case string(current) != policy:
+		fmt.Fprintf(stderr, "%s: %s is out of date with %s; write it again with: %s > %s\n", name, *check, config.FileName, name, *check)
+		return exitStale
+	}
+	fmt.Fprintf(stderr, "%s: %s is up to date\n", name, *check)
 	return exitOK
 }
