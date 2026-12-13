@@ -8,7 +8,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -73,8 +72,13 @@ Usage:
       Example for a pre-commit hook:
           riskmap check --staged --fail-on high --format text
 
-  riskmap validate [--format json|text] [--root DIR]
-      Check the rule file and run its "tests" block.
+  riskmap validate [--strict] [--notes] [--format json|text] [--root DIR]
+      Check the rule files, run their "tests" blocks and hold the rules
+      against the files in DIR: a glob that matches no file, an exception
+      that takes no file out, a rule that changes no result. Errors and
+      warnings are listed on standard error, notes only with --notes;
+      the JSON always has every finding.
+      --strict makes a glob that matches no file an error.
 
   riskmap version
   riskmap help
@@ -95,10 +99,12 @@ Output:
 Exit codes:
   0  classify: a result with status "ok" or "incomplete" was printed
      check: the risk of the change is below --fail-on
-     validate: the rule file is valid and its tests pass
-  1  the rule file is missing or invalid, or a test failed
-     (the JSON then has the status "no-config", "invalid-config" or
-     "tests-failed")
+     validate: the rule files are valid and their tests pass; warnings
+     and notes do not change that
+  1  the rule file is missing or invalid, a test failed, or validate
+     found an error (with --strict)
+     (the JSON then has the status "no-config", "invalid-config",
+     "tests-failed" or "findings-failed")
   2  wrong usage, a file could not be read, or git failed
   3  check: the risk of the change is at or above --fail-on
 `
@@ -175,38 +181,47 @@ type loaded struct {
 	missing  bool
 }
 
-// loadFromDir reads the rule file from the directory root. The error is only
-// set when the file exists but cannot be read.
+// loadFromDir reads the rule file in the directory root and the partial
+// configs below it. The error is only set when a file exists but cannot be
+// read.
 func loadFromDir(root string) (loaded, error) {
-	data, err := os.ReadFile(filepath.Join(root, config.FileName))
-	if errors.Is(err, fs.ErrNotExist) {
-		return loaded{missing: true}, nil
-	}
+	files, err := input.RuleFilesInDir(root)
 	if err != nil {
 		return loaded{}, err
 	}
-	return parse(data, ""), nil
+	return parse(files, ""), nil
 }
 
-// loadFromGit reads the rule file as it was in a commit.
+// loadFromTree reads the rule file in the directory root and the partial
+// configs among tree, a listing of the files below root.
+func loadFromTree(root string, tree [][]byte) (loaded, error) {
+	files, err := input.ReadRuleFiles(root, tree)
+	if err != nil {
+		return loaded{}, err
+	}
+	return parse(files, ""), nil
+}
+
+// loadFromGit reads the rule files as they were in a commit.
 func loadFromGit(git input.Git, commit string) (loaded, error) {
-	data, err := git.ReadFile(commit, config.FileName)
-	if errors.Is(err, input.ErrNoFile) {
-		return loaded{missing: true}, nil
-	}
+	files, err := git.RuleFiles(commit)
 	if err != nil {
 		return loaded{}, err
 	}
-	return parse(data, commit), nil
+	return parse(files, commit), nil
 }
 
-// parse turns the content of a rule file into a loaded value. ref is the
-// commit the content was read from, or empty.
-func parse(data []byte, ref string) loaded {
-	l := loaded{policy: result.Policy{Ref: ref, Files: []result.PolicyFile{result.NewPolicyFile(config.FileName, data)}}}
-	cfg, err := config.Parse(config.FileName, data)
+// parse turns the content of the rule files into a loaded value. files is nil
+// if there is no rule file in the root. ref is the commit the content was
+// read from, or empty.
+func parse(files map[string][]byte, ref string) loaded {
+	if files == nil {
+		return loaded{missing: true}
+	}
+	l := loaded{policy: result.NewPolicy(ref, files)}
+	cfg, err := config.Load(files)
 	if err != nil {
-		// Parse promises that its error is always an *InvalidError.
+		// Load promises that its error is always an *InvalidError.
 		var invalid *config.InvalidError
 		errors.As(err, &invalid)
 		l.problems = invalid.Problems
@@ -485,6 +500,8 @@ func showBecause(b eval.Because) string {
 func validate(args []string, stdout, stderr io.Writer) int {
 	flags, root := newFlags("validate", stderr)
 	format := newFormatFlag(flags)
+	strict := flags.Bool("strict", false, "a glob that matches no file is an error")
+	notes := flags.Bool("notes", false, "list the notes too, not only their number")
 	if err := flags.Parse(args); err != nil {
 		return exitUsage
 	}
@@ -497,7 +514,10 @@ func validate(args []string, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 
-	l, err := loadFromDir(*root)
+	// The checks of section 4 run against the files in the directory. The
+	// same listing names the partial configs.
+	files, listErr := input.WorkingTree(*root)
+	l, err := loadFromTree(*root, files)
 	switch {
 	case err != nil:
 		fmt.Fprintf(stderr, "riskmap: %v\n", err)
@@ -508,6 +528,9 @@ func validate(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stderr, "riskmap: no %s in %s\n", config.FileName, *root)
 		return exitInvalid
+	case listErr != nil:
+		fmt.Fprintf(stderr, "riskmap: listing the files: %v\n", listErr)
+		return exitUsage
 	case l.cfg == nil:
 		if asJSON {
 			stdout.Write(result.InvalidConfig(l.policy, l.problems, nil))
@@ -516,30 +539,86 @@ func validate(args []string, stdout, stderr io.Writer) int {
 		return exitInvalid
 	}
 
+	findings := append(eval.CheckFile(l.cfg), eval.CheckTree(l.cfg, files, *strict)...)
 	failures := runTests(l.cfg)
+
 	if asJSON {
 		var list []result.TestFailure
 		for _, f := range failures {
 			list = append(list, result.TestFailure{
-				File: l.cfg.File, Line: f.test.Line, Path: f.test.Path, Dimension: f.dimension.Name,
+				File: f.test.File, Line: f.test.Line, Path: f.test.Path, Dimension: f.dimension.Name,
 				Expected: result.ValueToJSON(f.dimension, f.want),
 				Actual:   result.ValueToJSON(f.dimension, f.have),
 			})
 		}
-		stdout.Write(result.Validated(l.cfg, l.policy, list))
+		var found []result.Finding
+		for _, f := range findings {
+			found = append(found, result.Finding{
+				Level: f.Level, Check: f.Check, File: f.File, Line: f.Line, Column: f.Column,
+				Rule: f.Rule, Glob: f.Glob, Message: f.Message,
+			})
+		}
+		stdout.Write(result.Validated(l.cfg, l.policy, list, found, len(files)))
+	}
+
+	// Notes are counted, but listed only on request: a large repository
+	// can have hundreds of them, and they change no result.
+	counts := map[string]int{}
+	for _, f := range findings {
+		counts[f.Level]++
+		if f.Level == eval.LevelNote && !*notes {
+			continue
+		}
+		where := config.Problem{File: f.File, Line: f.Line, Column: f.Column}.String()
+		fmt.Fprintf(stderr, "%s: %s: %s\n", strings.TrimSuffix(where, ": "), f.Level, f.Message)
 	}
 	for _, f := range failures {
-		fmt.Fprintf(stderr, "%s:%d: test for %q: %s is %s, expected %s\n", l.cfg.File, f.test.Line,
+		fmt.Fprintf(stderr, "%s:%d: test for %q: %s is %s, expected %s\n", f.test.File, f.test.Line,
 			f.test.Path, f.dimension.Name, show(f.dimension, f.have), show(f.dimension, f.want))
 	}
-	if len(failures) > 0 {
+	switch {
+	case len(failures) > 0:
 		fmt.Fprintf(stderr, "%d of %d tests failed\n", len(failures), len(l.cfg.Tests))
+		return exitInvalid
+	case counts[eval.LevelError] > 0:
+		fmt.Fprintf(stderr, "%s with --strict\n", plural(counts[eval.LevelError], "error"))
 		return exitInvalid
 	}
 	if !asJSON {
-		fmt.Fprintf(stdout, "%s is valid: %d rules, %d tests passed\n", config.FileName, len(l.cfg.Rules), len(l.cfg.Tests))
+		summary := fmt.Sprintf("%s: %s, %s passed, %s checked", describeFiles(l.cfg.Files),
+			plural(len(l.cfg.Rules), "rule"), plural(len(l.cfg.Tests), "test"), plural(len(files), "file"))
+		if n := counts[eval.LevelWarning]; n > 0 {
+			summary += ", " + plural(n, eval.LevelWarning)
+		}
+		if n := counts[eval.LevelNote]; n > 0 {
+			summary += ", " + plural(n, eval.LevelNote)
+			if !*notes {
+				summary += " (--notes lists them)"
+			}
+		}
+		fmt.Fprintln(stdout, summary)
 	}
 	return exitOK
+}
+
+// plural writes a count with a word, for example "1 warning" or "2 notes".
+func plural(n int, word string) string {
+	if n == 1 {
+		return "1 " + word
+	}
+	return fmt.Sprintf("%d %ss", n, word)
+}
+
+// describeFiles names the rule files that were read, for the summary of
+// "riskmap validate".
+func describeFiles(files []string) string {
+	switch len(files) {
+	case 1:
+		return files[0] + " is valid"
+	case 2:
+		return files[0] + " and 1 partial config are valid"
+	}
+	return fmt.Sprintf("%s and %d partial configs are valid", files[0], len(files)-1)
 }
 
 // testFailure is one expectation of the "tests" block that did not hold.
@@ -557,7 +636,7 @@ type testFailure struct {
 func runTests(cfg *config.Config) []testFailure {
 	var failures []testFailure
 	for _, test := range cfg.Tests {
-		got := eval.EvaluatePath(cfg, []byte(test.Path))
+		got := eval.EvaluatePath(cfg, []byte(test.FullPath()))
 		for _, d := range cfg.Dimensions {
 			want, named := test.Expect[d.Name]
 			if !named {
