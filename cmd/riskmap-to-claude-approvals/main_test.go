@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -189,14 +190,18 @@ rules:
 		t.Errorf("invalid partial: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 
-	// A directory whose name cannot be written as a pattern.
-	star := writeFiles(t, map[string]string{
-		".riskmap.yml":     "version: 1\ndefault: { risk: high }\nrules: []\n",
-		"a*b/.riskmap.yml": "version: 1\nrules: [{ match: [x], labels: { risk: low }, reason: X }]\n",
-	})
-	code, stdout, stderr = invoke("--root", star)
-	if code != exitInvalid || stdout != "" || !strings.Contains(stderr, `the directory "a*b"`) {
-		t.Errorf("star: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	// A directory whose name cannot be written as a pattern. Windows allows
+	// no "*" in a file name; TestPattern in
+	// internal/export/claudeapprovals covers the translation everywhere.
+	if runtime.GOOS != "windows" {
+		star := writeFiles(t, map[string]string{
+			".riskmap.yml":     "version: 1\ndefault: { risk: high }\nrules: []\n",
+			"a*b/.riskmap.yml": "version: 1\nrules: [{ match: [x], labels: { risk: low }, reason: X }]\n",
+		})
+		code, stdout, stderr = invoke("--root", star)
+		if code != exitInvalid || stdout != "" || !strings.Contains(stderr, `the directory "a*b"`) {
+			t.Errorf("star: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+		}
 	}
 }
 

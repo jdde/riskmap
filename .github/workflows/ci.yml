@@ -94,10 +94,13 @@ jobs:
           steps='.runs.steps | map(select(has("run")))'
           count=$(yq "$steps | length" action.yml)
           test "$count" -gt 0
+          # Every script is checked, so one run shows every finding.
+          failed=0
           for i in $(seq 0 $((count - 1))); do
             echo "shellcheck: $(yq "$steps | .[$i].name" action.yml)"
-            { echo '#!/usr/bin/env bash'; yq "$steps | .[$i].run" action.yml; } | shellcheck -
+            { echo '#!/usr/bin/env bash'; yq "$steps | .[$i].run" action.yml; } | shellcheck - || failed=1
           done
+          exit "$failed"
 
   # Runs the GitHub Action of this repository (action.yml) on the pull
   # request: built from the source of the pull request, and downloaded from a

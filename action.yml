@@ -71,21 +71,21 @@ runs:
         VERSION: ${{ inputs.version }}
         ACTION_REF: ${{ github.action_ref }}
       run: |
-        version="$VERSION"
-        if [ -z "$version" ]; then
+        chosen="$VERSION"
+        if [ -z "$chosen" ]; then
           case "$ACTION_REF" in
-            v[0-9]*.[0-9]*.[0-9]*) version="${ACTION_REF#v}" ;;
+            v[0-9]*.[0-9]*.[0-9]*) chosen="${ACTION_REF#v}" ;;
             *)
               echo "::error::Pin the action to a release tag (uses: jdde/riskmap@v0.3.0) or set the input \"version\". It is pinned to \"$ACTION_REF\"."
               exit 1
               ;;
           esac
         fi
-        if [ "$version" != source ] && ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
-          echo "::error::\"$version\" is not a version like 0.3.0, nor \"source\"."
+        if [ "$chosen" != source ] && ! printf '%s' "$chosen" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+          echo "::error::\"$chosen\" is not a version like 0.3.0, nor \"source\"."
           exit 1
         fi
-        echo "version=$version" >> "$GITHUB_OUTPUT"
+        echo "version=$chosen" >> "$GITHUB_OUTPUT"
 
     - name: Set up Go to build riskmap from source
       if: steps.version.outputs.version == 'source'
@@ -134,10 +134,15 @@ runs:
             echo "::error::The checksum of $name.$ext does not match checksums.txt of v$VERSION."
             exit 1
           fi
-          if [ "$ext" = zip ]; then
+          if [ "$ext" = tar.gz ]; then
+            tar -xzf "$name.$ext"
+          elif command -v unzip >/dev/null; then
             unzip -q -o "$name.$ext"
           else
-            tar -xzf "$name.$ext"
+            # Git Bash on Windows has no unzip, but PowerShell can unpack a
+            # zip. The name reaches it as a variable, not as code.
+            # shellcheck disable=SC2016 # $env:ARCHIVE is for PowerShell
+            ARCHIVE="$name.$ext" powershell.exe -NoProfile -NonInteractive -Command 'Expand-Archive -Force -LiteralPath $env:ARCHIVE -DestinationPath .'
           fi
           cp "$name"/riskmap* "$bin/"
         fi
@@ -179,10 +184,12 @@ runs:
 
         # Exit code 2 leaves no JSON behind: wrong usage or a git error.
         if [ -s "$result" ]; then
-          echo "result=$result" >> "$GITHUB_OUTPUT"
-          echo "status=$(jq -r '.status' "$result")" >> "$GITHUB_OUTPUT"
-          echo "risk=$(jq -r '.labels.risk // empty' "$result")" >> "$GITHUB_OUTPUT"
-          # Not "// empty": jq would drop false along with null.
-          echo "passed=$(jq -r 'if .check then .check.passed else empty end' "$result")" >> "$GITHUB_OUTPUT"
+          {
+            echo "result=$result"
+            echo "status=$(jq -r '.status' "$result")"
+            echo "risk=$(jq -r '.labels.risk // empty' "$result")"
+            # Not "// empty": jq would drop false along with null.
+            echo "passed=$(jq -r 'if .check then .check.passed else empty end' "$result")"
+          } >> "$GITHUB_OUTPUT"
         fi
         exit "$code"
