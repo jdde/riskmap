@@ -14,10 +14,11 @@
       "const": 1
     },
     "status": {
-      "description": "\"ok\": the rule file is valid and its tests pass. \"tests-failed\": valid, but at least one test fails. \"no-config\": there is no rule file. \"invalid-config\": see \"errors\".",
+      "description": "\"ok\": the rule file is valid and its tests pass. \"tests-failed\": valid, but at least one test fails. \"findings-failed\": valid and the tests pass, but a finding has the level \"error\" (with --strict). \"no-config\": there is no rule file. \"invalid-config\": see \"errors\".",
       "enum": [
         "ok",
         "tests-failed",
+        "findings-failed",
         "no-config",
         "invalid-config"
       ]
@@ -82,6 +83,69 @@
         }
       }
     },
+    "findings": {
+      "description": "The checks against the files in the directory (section 4 of the specification) and against the rule file itself. They do not make the rule file invalid; only a finding with the level \"error\" fails.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "level",
+          "check",
+          "file",
+          "message"
+        ],
+        "properties": {
+          "level": {
+            "description": "\"error\" fails the validation, \"warning\" is probably a mistake, \"note\" is worth a look.",
+            "enum": [
+              "error",
+              "warning",
+              "note"
+            ]
+          },
+          "check": {
+            "description": "\"unmatched-glob\": a glob of \"match\" matches no file (an error with --strict). \"ineffective-except\": a glob of \"except\" takes no file out of its rule. \"covered-rule\": every file the rule applies to gets the same labels or stricter ones from other rules. \"mild-default\": the default is not the strictest risk. Later versions may add checks.",
+            "type": "string"
+          },
+          "file": {
+            "description": "The rule file the finding is about.",
+            "type": "string"
+          },
+          "line": {
+            "description": "Starts at 1. Missing if the finding has no position.",
+            "type": "integer"
+          },
+          "column": {
+            "description": "Starts at 1.",
+            "type": "integer"
+          },
+          "rule": {
+            "description": "Id of the rule, if the finding is about one.",
+            "type": "string"
+          },
+          "glob": {
+            "description": "The glob, if the finding is about one.",
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "tree": {
+      "description": "The files the checks ran against: in a git work tree the files git tracks plus new files that are not ignored, elsewhere every file below the directory.",
+      "type": "object",
+      "required": [
+        "files"
+      ],
+      "properties": {
+        "files": {
+          "description": "Number of files.",
+          "type": "integer"
+        }
+      }
+    },
     "errors": {
       "$ref": "#/$defs/errors"
     }
@@ -93,7 +157,8 @@
           "status": {
             "enum": [
               "ok",
-              "tests-failed"
+              "tests-failed",
+              "findings-failed"
             ]
           }
         }
@@ -103,7 +168,9 @@
           "policy",
           "dimensions",
           "rules",
-          "tests"
+          "tests",
+          "findings",
+          "tree"
         ]
       }
     },

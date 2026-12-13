@@ -183,6 +183,7 @@ func TestOutputMatchesSchema(t *testing.T) {
 	missing := t.TempDir()
 	invalid := write(t, "version: 2\nrules: 1\n")
 	failing := write(t, failingTests)
+	findings := write(t, findingRules)
 	laravel := "../../tests/examples/laravel-api"
 	flutter := "../../tests/examples/flutter-app"
 
@@ -208,6 +209,8 @@ func TestOutputMatchesSchema(t *testing.T) {
 		{"check, invalid rule file", "result", []string{"check", "--root", invalid, "a"}, exitInvalid, "invalid-config"},
 		{"validate", "validate", []string{"validate", "--root", example}, exitOK, "ok"},
 		{"validate, failing tests", "validate", []string{"validate", "--root", failing}, exitInvalid, "tests-failed"},
+		{"validate, findings", "validate", []string{"validate", "--root", findings}, exitOK, "ok"},
+		{"validate, strict", "validate", []string{"validate", "--strict", "--root", findings}, exitInvalid, "findings-failed"},
 		{"validate, no rule file", "validate", []string{"validate", "--root", missing}, exitInvalid, "no-config"},
 		{"validate, invalid rule file", "validate", []string{"validate", "--root", invalid}, exitInvalid, "invalid-config"},
 	}
@@ -354,6 +357,7 @@ func TestUsageErrorsPrintNoResult(t *testing.T) {
 		{"check", "--format", "yaml", "README.md"},
 		{"validate", "--format", "yaml"},
 		{"check", "--root", example, "--fail-on", "critical", "README.md"},
+		{"check", "--root", example, "README.md", "--fail-on", "low"},
 		{"classify", "--root", example, "--patch", "does-not-exist.patch"},
 		{"classify", "--root", example, "--base", "no-such-ref"},
 	}

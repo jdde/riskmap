@@ -10,7 +10,7 @@ The format only classifies. What follows from the labels is decided by the tool 
 
 ## State
 
-The repository holds the specification, the CLI in Go, example projects with expected results, and the survey of prior art. The CLI can validate a rule file (`riskmap validate`), classify a change (`riskmap classify`) and gate on it (`riskmap check`). Every command prints JSON by default and a report for people with `--format text`. Partial configs and distribution beyond GitHub releases are still missing; see "Implementing the CLI". There is no conformance suite yet; section 12 of the spec describes its minimum scope.
+The repository holds the specification (Draft 0.3), the CLI in Go, a GitHub Action, pre-commit hooks, example projects with expected results, a language-neutral conformance suite and the survey of prior art. The CLI can validate rule files and hold them against the file tree (`riskmap validate`), classify a change (`riskmap classify`) and gate on it (`riskmap check`), with partial configs in subdirectories. Every command prints JSON by default and a report for people with `--format text`. Open: a backtest; see "Implementing the CLI".
 
 Everything in the repository is written in English: documents, code, comments, error messages.
 
@@ -19,17 +19,21 @@ Everything in the repository is written in English: documents, code, comments, e
 | File | Content | Role |
 |---|---|---|
 | `README.md` | what Riskmap is, quick start, rule basics, commands | entry point for users, not normative |
-| `SPEC.md` | specification v1, draft 0.2 | normative |
+| `SPEC.md` | specification v1, draft 0.3 | normative |
 | `docs/prior-art.md` | inventory of all surveyed implementations, findings in sections F and G | research |
 | `docs/demo.gif`, `docs/demo/` | the animation in the README and the scripts that re-create it | `sh docs/demo/record.sh` |
-| `go.mod`, `go.sum`, `cmd/`, `internal/` | Go source of the CLI | implementation |
-| `.github/workflows/ci.yml` | on every pull request and on pushes to `main` and `develop`: format, `go vet`, tests, coverage check, trial build for six targets | CI |
+| `go.mod`, `go.sum`, `cmd/`, `internal/` | Go source of the CLI and of the exporter `riskmap-to-claude-approvals` | implementation |
+| `.github/workflows/ci.yml` | on every pull request and on pushes to `main` and `develop`: format, `go vet`, tests on Linux, macOS and Windows, coverage check, trial build of every command for six targets, `actionlint` and shellcheck on the workflows and `action.yml`, and on pull requests a run of `action.yml` | CI |
 | `.github/workflows/gitflow.yml` | checks source and target branch of a pull request | CI |
 | `.github/workflows/release-prepare.yml` | started by hand by the owner: creates `release/<version>` from `develop` and the pull request into `main` | release, see `CONTRIBUTING.md` |
-| `.github/workflows/release-publish.yml` | when a `release/*` or `hotfix/*` pull request is merged into `main`: tag, binaries for six targets, checksums, GitHub release, pull request back into `develop` | release |
+| `.github/workflows/release-publish.yml` | when a `release/*` or `hotfix/*` pull request is merged into `main`: tag, both commands for six targets, checksums, provenance attestation, GitHub release, pull request back into `develop` | release |
+| `action.yml` | the GitHub Action: downloads the release binary the action is pinned to, checks it against `checksums.txt`, runs `riskmap check --base`; `version: source` builds from the checkout instead | distribution |
+| `.pre-commit-hooks.yaml` | hooks for the pre-commit framework: `riskmap-validate`, `riskmap-classify`, `riskmap-check` | distribution |
 | `CONTRIBUTING.md` | branch model (gitflow) and the checks on a pull request | read before opening a pull request |
 | `scripts/coverage.sh` | measures test coverage, fails below 99 % | see "Test coverage" |
 | `schema/` | JSON Schemas of the output of `classify`, `check` and `validate` | contract for tools that read the output |
+| `conformance/` | language-neutral cases for section 12 of the spec, with format and comparison rule in its README | conformance suite |
+| `tests/conformance_test.go` | Go runner for `conformance/cases/*.yml` | runs with `go test ./...` |
 | `tests/examples/<example>/` | example projects (Next.js, Laravel, Flutter), each with a `.riskmap.yml` | illustration and test basis |
 | `tests/acceptance/` | expected results per example and one `.patch` file per case | acceptance test of the CLI |
 | `tests/acceptance_test.go` | Go test that runs the cases | runs with `go test ./...` |
@@ -38,7 +42,7 @@ Everything in the repository is written in English: documents, code, comments, e
 
 Reading order to get started: README, then the spec, then sections F and G of the inventory.
 
-Removed on 2026-11-23, still in the git history (commit `bb5d6a8`): the German originals, the format sketch `riskmap-formatskizze.md` (its content went into the README) and the 53 per-project profiles `riskmap-steckbriefe/` with `path:line` evidence for the inventory.
+Removed on 2026-11-23, before the public history of this repository begins: the German originals, the format sketch `riskmap-formatskizze.md` (its content went into the README) and the per-project profiles `riskmap-steckbriefe/` with `path:line` evidence for the inventory. Earlier versions of this file named commit `bb5d6a8` as their location; that commit is not in the history (it starts with `2cdd799`). Only the maintainer has them.
 
 ## Conventions
 
@@ -60,7 +64,7 @@ The expected values were derived by hand from draft 0.2 of the spec. `tests/acce
 
 ## Test coverage
 
-`sh scripts/coverage.sh` measures the share of statements in `cmd/` and `internal/` that the tests execute and fails below 99 %. CI runs it on every push and pull request and writes the report to the summary of the run. As of 2026-11-24 the value is 99.5 %.
+`sh scripts/coverage.sh` measures the share of statements in `cmd/` and `internal/` that the tests execute and fails below 99 %. CI runs it on every push and pull request and writes the report to the summary of the run. As of 2026-12-12 the value is 99.6 %.
 
 - New code needs tests in the same change; otherwise the check fails.
 - The few uncovered statements are listed by the script. They are `main` (it only calls `os.Exit`) and defensive branches that cannot be reached from outside. Do not add such branches lightly: each one eats into the 1 % margin.
@@ -68,7 +72,7 @@ The expected values were derived by hand from draft 0.2 of the spec. `tests/acce
 
 ## Implementing the CLI
 
-As of 2026-11-24. Steps 1 to 6 of the order below are done; the release workflows have not run on GitHub yet. Open: distribution (7), partial configs and the checks against the file tree from section 4 of the spec.
+As of 2026-12-12. Steps 1 to 7 of the order below are done, as are partial configs, the checks against the file tree and the conformance suite; v0.2.0 (2026-11-26) was the first release built by the workflows. Open: a backtest (see "Feature ideas").
 
 Go module: `github.com/jdde/riskmap`. Tests run with `go test ./...`.
 
@@ -104,15 +108,18 @@ The maintainer has not worked with Go before (background: JS/TS, PHP, Dart). Kee
 ```
 go.mod
 cmd/riskmap/        entry point of the CLI: arguments, exit codes, output
+cmd/riskmap-to-claude-approvals/   entry point of the exporter (beta), see "Exporters to formats above Riskmap"
 internal/glob/      glob dialect from section 3 of the spec
-internal/config/    read and validate the rule file (sections 2 and 4); yaml.go wraps everything about YAML
-internal/eval/      evaluation, merging, special cases, self-protection (sections 5 and 7)
+internal/config/    read and validate the rule files, root and partial (sections 2, 4 and 9); yaml.go wraps everything about YAML
+internal/eval/      evaluation, merging, special cases, self-protection (sections 5 and 7); tree.go the checks against the file tree (section 4)
 internal/result/    result format as JSON (section 6)
-internal/input/     sets of paths from a patch and from git (section 10.2)
-tests/              example projects, acceptance cases and the Go test for them
+internal/input/     sets of paths from a patch and from git (section 10.2); tree.go rule files and file trees from a directory or a commit
+internal/export/claudeapprovals/   translation of a rule file into a policy for Claude Approvals
+conformance/        language-neutral cases for section 12 of the spec
+tests/              example projects, acceptance cases and the Go runners for both
 ```
 
-Dependencies run in one direction: `cmd` → `result`, `input`, `eval` → `config` → `glob`.
+Dependencies run in one direction: `cmd` → `result`, `input`, `export` → `eval` → `config` → `glob`. `input` also uses `config` to recognise rule files.
 
 ### Commands
 
@@ -122,7 +129,7 @@ Dependencies run in one direction: `cmd` → `result`, `input`, `eval` → `conf
 |---|---|
 | `riskmap classify SOURCE` | Classify a change and print the JSON result of section 6. |
 | `riskmap check [--fail-on LEVEL] SOURCE` | Same input and same JSON as `classify`, plus a `check` object with the verdict, and exit code 3 if the risk reaches `LEVEL` (default `high`). An incomplete input always fails. |
-| `riskmap validate` | Check the rule file and run its `tests` block (spec §4 and §8). That is why there is no separate `riskmap test`. Its JSON has `rules`, `tests` and the status `tests-failed`. |
+| `riskmap validate [--strict] [--notes]` | Check the rule files, run their `tests` blocks and hold the rules against the file tree (spec §4 and §8). That is why there is no separate `riskmap test`. Its JSON has `rules`, `tests`, `findings`, `tree` and the statuses `tests-failed` and `findings-failed`. With `--strict` a glob that matches no file is an error. The report lists errors and warnings and only counts notes; `--notes` lists them too. |
 | `riskmap backtest` | later, see feature ideas |
 
 Sources for `classify` and `check`, mutually exclusive:
@@ -134,7 +141,7 @@ Sources for `classify` and `check`, mutually exclusive:
 | `--patch FILE` | from the working directory |
 | `PATH...` or NUL-separated paths on stdin | from the working directory |
 
-`--root DIR` names the directory of the rule file, `--incomplete` marks the set of paths as incomplete.
+`--root DIR` names the directory of the rule file, `--incomplete` marks the set of paths as incomplete. Options come before the paths; an option after a path is a usage error, because Go's flag package would otherwise read it as a path. `--` ends the options.
 
 ### Output for other programs
 
@@ -145,7 +152,7 @@ The output is the basis for other people's tooling, so its shape is a contract (
 - **`schema/result.schema.json` and `schema/validate.schema.json` describe the documents.** `cmd/riskmap/machine_test.go` checks the output of every kind of result against them and fails on a field the schema does not name. When you add or change a field, change the schema, the README section "Building on the output" and the tests in the same change.
 - **Fields are only added, never renamed or removed,** while `"riskmap": 1` stays.
 
-Exit codes: `0` a result with `ok` or `incomplete` (classify), below the limit (check), a valid rule file (validate); `1` rule file missing or invalid, or a test fails (`classify` still prints JSON with `no-config` or `invalid-config`); `2` wrong usage, unreadable input or a git error, then without JSON; `3` `check` reached `--fail-on`.
+Exit codes: `0` a result with `ok` or `incomplete` (classify), below the limit (check), a valid rule file (validate, warnings and notes included); `1` rule file missing or invalid, a test fails, or a finding at the level `error` (`classify` still prints JSON with `no-config` or `invalid-config`); `2` wrong usage, unreadable input or a git error, then without JSON; `3` `check` reached `--fail-on`.
 
 `check` is a convenience on top of the format, not part of the spec: the spec leaves gates to tools, and `check` is the smallest such tool. The same goes for its `check` object in the JSON and for the whole output of `validate`.
 
@@ -156,20 +163,22 @@ Exit codes: `0` a result with `ok` or `incomplete` (classify), below the limit (
 3. Evaluation and result format. **Done.**
 4. Inputs: paths from stdin, patch file, git refs. **Done.**
 5. Acceptance run as a Go test that reads `tests/acceptance/*.yml` and runs in CI. **Done.**
-6. Release workflow in GitHub Actions: six targets, checksums. **Done**, except provenance: the binaries carry no attestation yet, and the CLI has no `version` command.
-7. Distribution beyond that: install script, GitHub Action, pre-commit hook, npm package. The README currently tells users to `go install`; update its "Install" section when this lands.
+6. Release workflow in GitHub Actions: six targets, checksums, provenance attestation (`actions/attest-build-provenance`, from the next release on). **Done.** The workflow sets the version that `riskmap version` prints; a binary built any other way prints `dev`. The binaries of v0.2.0 still print `dev` and are stamped as built from a modified tree, because that build created its archive folders inside the checkout.
+7. Distribution: GitHub Action (`action.yml`) and pre-commit hooks (`.pre-commit-hooks.yaml`). **Done** (2026-12-12). The README shows both with `v0.3.0`, the first release that will have them; adjust it if the next release gets another number. An install script and an npm package were decided against for now (2026-12-12).
 
-After that or in between:
+Done after that:
 
-- **Partial configs (section 9).** Open question 1 of the spec can still change them. `config.Parse` only reads the root file so far; a `.riskmap.yml` in a subdirectory is not read, but as a path it is covered by self-protection.
-- **Checks against the file tree (section 4):** globs without a match, `except` without effect, covered rules. `validate` only checks the file itself and its tests so far.
-- **Conformance suite (section 12)** as separate, language-neutral cases. The Go tests cover the areas but are tied to this implementation.
+- **Partial configs (section 9),** with open question 1 decided as in the draft (2026-12-12). `config.Load` reads the root file and every partial config; `input.RuleFilesInDir` finds them in a working directory (through git if it is a work tree), `Git.RuleFiles` in a commit. A repository whose examples or fixtures contain their own `.riskmap.yml` (like this one under `tests/examples/`) cannot have a root rule file without those becoming partial configs.
+- **Checks against the file tree (section 4)** in `internal/eval/tree.go`: `unmatched-glob`, `ineffective-except`, `covered-rule`, `mild-default`. The tree is `input.WorkingTree`: tracked plus untracked, not ignored files in a git work tree, otherwise every file below the directory.
+- **`ineffective-except` is a note, not a warning** (decided 2026-12-13). Rule files often give every project rule the same standard exclusions (`**/__tests__/**`, `**/*.spec.tsx` and so on), which have to stay so that a future test file does not count as application code. Most of them take no file out today, and such an exception changes no result. As warnings they buried the few findings that matter. The text report only counts notes; `--notes` lists them.
+- **Conformance suite (section 12)** in `conformance/`. The expectations were derived by hand from the spec; all of them passed the CLI on the first run.
 
 ### Still to clarify
 
-- **May `default` be lower than the strictest level?** The spec allows it, and so does the CLI.
-- **Windows:** the binaries build, but in CI the tests only run on Linux and macOS.
-- **Not checked yet:** whether the pre-commit framework builds the Go hook without further ado.
+- **May `default` be lower than the strictest level?** Draft 0.3 proposes: valid, but SHOULD be the strictest, and `validate` warns (`mild-default`). Open until the review of the draft.
+- **Windows:** the tests run in CI on `windows-latest` from 2026-12-12 on. The first run on a pull request will tell whether they all pass there; locally only the Windows build of the tests was checked.
+
+Checked on 2026-12-12: the pre-commit framework (4.7.0) builds the hooks with `language: golang` without further ado, with `go install ./...` at the given `rev`.
 
 ## Core decisions of the spec
 
@@ -185,38 +194,16 @@ Anyone who changes the spec should know these points. The reasons are in section
 
 ## Known gaps and inconsistencies
 
-Found on 2026-11-21 when comparing the spec with the research. Not corrected yet.
+Found on 2026-11-21 when comparing the spec with the research, resolved on 2026-12-12:
 
-- **Reliability of the research:** blocks A and B were read in the code. A14 and B31 were not accessible. B14, B35, B37 and B40 rest on summaries of issue pages. Blocks C, D and E of the inventory come from web search hits and are unverified. "53 surveyed implementations" in the spec and the README is therefore generous.
-- **Spec §7:** "only four" implementations with hard-wired self-protection is the state of round 1. It is also fixed in the code of B1, B34, B39 and A13.
-- **Spec §5.1 and inventory G:** B32 is counted under "an empty list gives the lowest level". In B32 the empty list gives A, and A is the strictest level there.
-- **Default:** the README recommends a high default. The spec only requires that `default` contains a `risk`; `default: { risk: low }` would be valid.
-- **Inventory A:** the header line mentions A10, but there is neither a row nor a profile for it.
-- **Inventory E:** the feature catalogue is still in the state before the originals were read.
-- **Spec §10.2, patch as input:** the spec requires NUL-separated paths and forbids git's quoted form. When a tool reads a patch, quoted paths are unavoidable. The case is not covered. The CLI decodes the quoting (`internal/input/patch.go`) and aborts without a result on a patch it cannot read safely.
+- **Reliability of the research:** blocks C and D of the inventory were checked against their primary sources and corrected (D8 had a wrong source, C1, C3, C7, C9 and C11 wrong statements); block E was brought in line. A14 and B31 are still not accessible. The spec and the README now say "53 listed, 51 read".
+- **Spec §7:** "only four" implementations with hard-wired self-protection is now eight (A2, A6, A13, B1, B2, B3, B34, B39).
+- **Spec §5.1 and inventory G:** B32 no longer counts under "an empty list gives the lowest level"; the count is eleven.
+- **Default:** see "Still to clarify".
+- **Inventory A:** the number A10 is not assigned; the header says so.
+- **Spec §10.2, patch as input:** Draft 0.3 requires decoding git's quoting when a tool reads a patch.
 
-Places the draft leaves open and the CLI has decided provisionally. Each belongs in the spec once confirmed:
-
-- **§6, labels without a value:** in the example of the spec the overall result carries `"protected": false`, while the entries under `paths` leave out dimensions without a value. The CLI writes the same shape everywhere: `set` always (empty as `[]`), `flag` always (`false`), `ordered` only with a value.
-- **§6, trace without a path:** `empty-change` and `incomplete-input` belong to no path. The CLI writes them into a top-level `because`, which the spec does not know.
-- **§6, order in the trace:** rules sorted by ID, then `default`, then `builtin`. A rule without an `id` is named by its list index from 0; swapping such rules changes the trace.
-- **§6, `policy.ref`:** missing when the rule file comes from the working directory.
-- **§6, `dimensions`:** the result repeats the declared dimensions with their type and, for `ordered`, the values from mildest to strictest. The spec does not know the field. Without it a tool cannot compare levels unless it reads the rule file from the merge base itself.
-- **§6, `path_base64`:** a path that is not valid UTF-8 additionally carries its exact bytes in base64, because two different such paths can look the same after the replacement with U+FFFD.
-- **§6, path that cannot be represented:** invalid UTF-8 cannot be written as a JSON string. The output replaces the bytes with U+FFFD. An empty path also counts as `unreadable-path`.
-- **§2, types of values:** judged by the core schema of YAML 1.2. Where text is expected, an unquoted `123`, `true` or `null` is an error with a hint to quote it. `yes` and `on` are text.
-- **§2.1, `x-*`:** allowed at the top level, in a rule, in a dimension and in a test. A dimension name must not start with `x-`.
-- **§2.1, duplicate glob:** counts across `match` and `except` of one rule together.
-- **§2.1, minor points:** `rules: []` and an empty `except` are valid. Duplicate values in a `set` are silently merged. `values` on a `set` or `flag` is an error.
-- **§7, self-protection for `set`:** the values from `default` are added even when a rule matches the rule file and the default would otherwise drop out.
-- **§2.2, strictest value of a `set`:** all values from `default` and the rules, not those from `tests`.
-- **§10.2, renames:** `--base` and `--staged` switch off git's rename detection, so the old and the new path both appear. In a patch, the source of a copy (`copy from`) does not count.
-- **§3, three places in the glob dialect**, decided provisionally by `internal/glob`:
-  - `?` matches one character in the sense of a Unicode code point, not a byte. `?ber` matches `Über`.
-  - `!`, `{`, `}`, `[`, `]` and backslash are an error anywhere in a pattern, not only at the start. Files with these characters in their name can only be matched with `*` or `?`.
-  - A segment `.` is an error, like `..`. A trailing `/` is an error as well, being an empty segment.
-
-The eight open questions of the spec are in its section 13.
+The places the draft left open and the CLI had decided provisionally (labels without a value, the top-level `because`, the order of the trace, `policy.ref`, `dimensions`, `path_base64`, typing of YAML values, `x-*`, duplicate globs, empty lists, set values of self-protection, renames and copies, the spelling of a path, and the three points of the glob dialect) are written into Draft 0.3, listed in its appendix A. They count as proposals until the review of the draft accepts them. The nine open questions of the spec are in its section 13, each with a proposal.
 
 ## Feature ideas
 
@@ -251,7 +238,50 @@ With `default: high` this hits Riskmap in particular: every path without a rule 
 
 **Open:**
 
-- Does the command belong to the reference tool or is it a separate tool? The CLI plan lists it as `riskmap backtest` for now.
+- Does the command belong to the reference tool or is it a separate tool? The CLI plan lists it as `riskmap backtest` for now. Draft 0.3 proposes for open question 8 that a backtest is a concern of tools, so either is possible.
 - Where do the path lists come from: the local git history of merge commits or the API of the host? The local variant needs no token but sees squash merges only as one commit.
 - Should the spec standardise the output format of the backtest, or is the result format of section 6 per PR enough?
 - Are there warning thresholds, such as "more than X % of PRs are `high`", or does the judgement stay with the agent?
+
+### Exporters to formats above Riskmap
+
+Added 2026-12-07. Occasion: Anthropic released Claude Approvals (public beta, announced 2026-11-23), whose policy file `.claude/approvals.yml` resembles a `.riskmap.yml`. The README section "Riskmap and Claude Approvals" explains the difference to users.
+
+**Idea:** an exporter writes the file of a tool that decides (who approves, what blocks) from a `.riskmap.yml` and a mapping from each level to that tool's terms. The first one targets Claude Approvals.
+
+**State:** a beta exists since 2026-12-07 as `cmd/riskmap-to-claude-approvals`, with the translation in `internal/export/claudeapprovals`. It prints the policy to standard output and warnings to standard error. Its output is a starting point for editing by hand. It stays a beta because no generated file has been loaded by Claude Approvals itself yet, which needs a Claude Team or Enterprise plan. From the next release on it is in the release archives next to `riskmap`.
+
+**How it translates:**
+
+- Every rule with a `risk` becomes one rule: `match` and `except` become `paths` with `"!"` items, `reason` and `id` become the `purpose`, the level becomes a verdict (default `low=approves:1`, `medium=comments:2`, `high=comments:3`, changed with `--verdict`).
+- `default` becomes a rule on `"**"` that leaves out the globs of all other rules. A plain `"**"` would put the default on top of every rule, because every matching rule counts.
+- A path that `except` takes out of a rule is left out of the default rule too. A further rule gives such paths the default unless a rule without `except` covers them. It can ask for too much, never for too little.
+- The rule file itself gets the verdict of the strictest level (self-protection).
+- The file is written with `mode: observe` unless `--enforce` is given, and names `claude/code_review` only with `--code-review`, because those reviews are billed.
+- The mapping, `enforce` and `code-review` can live under `x-claude-approvals` in the root `.riskmap.yml`; flags override them for one run.
+- Rules of partial configs become rules of the root policy with their directory in front of each glob; a directory name with `[`, `{` or `}` is escaped, one with `*`, `?` or a backslash is an error.
+- In Claude Approvals `dir/**` also matches the path `dir` itself (a symlink or a submodule); in Riskmap it does not. For a literal folder the exporter adds `"!dir"` and a rule for the folder where Riskmap gives it the default, unless the rule already has the level of the default, and a rule per level for folders that an exception names. For folders with a wildcard it can ask for too much, never for too little.
+- It warns at the limits of the format (256 patterns per rule, 1,024 list entries, 512 rules, 1,000 characters of purpose, 448 KiB per file).
+- `--check FILE` exits with 3 if the file differs from what the rule file gives today, for CI.
+- `TestSameResultAsRiskmap` checks for all files of the three example projects, and for the folders their globs name, that the generated rules ask exactly what the risk level maps to. It uses our own glob matcher in place of theirs, with the `dir/**` difference emulated.
+
+**Decided:**
+
+- **Name: `riskmap-to-claude-approvals`.** An exporter to a proprietary format carries the product in its name. Further exporters follow the pattern `riskmap-to-<target>`.
+- **It lives in this repository, beside the CLI,** not in the format and not as a command of `riskmap`. The spec stays tool-neutral.
+
+**Findings from the documentation of Claude Approvals** (read 2026-12-07: `code.claude.com/docs/en/approvals`, `approvals-policy`, `approvals-classifiers`; on 2026-12-12 also the `claude-approvals` skill bundled with Claude Code 2.1.345, `references/explain.md`; not checked against behaviour):
+
+- Same as Riskmap: every matching rule counts and the strictest verdict wins; the rules of the default branch judge a pull request; policy files are protected.
+- A rule-by-rule translation keeps the result as long as a higher level never maps to a milder verdict.
+- A changed file that no rule covers gets no requirement. The exporter must always write a rule on `"**"` from `default`.
+- A policy file in a subdirectory replaces the root's rules there instead of adding to them. That contradicts monotonicity, so the exporter writes only the root file.
+- The glob dialect is wider (`{a,b}`, `[ab]`, `"!"` items). `*` stays in one folder and `**` must be a whole segment, as in section 3 of the spec. A pattern without `/` and `**` only matches in the folder of the policy file, as in Riskmap. `except` becomes `"!"` items. A literal `[` is written `[[]`, a brace with a backslash in single quotes, a leading `@` or `!` with a backslash. `dir/**` also matches `dir` itself.
+- A condition cannot read CI results, so the output of `riskmap check` cannot feed a policy at run time. Generating the file is the only deterministic link.
+
+**Decided on 2026-12-12:** the mapping lives under `x-claude-approvals` in the `.riskmap.yml`; the release workflow builds the exporter; `set` and `flag` dimensions are not exported, with a warning; `--check` covers a stale file. The glob question is answered from the skill's reference: the anchoring agrees, and the one difference (`dir/**` and `dir`) is handled.
+
+**Open:**
+
+- Load a generated file into Claude Approvals once, in a repository with a Team or Enterprise plan. Then the beta label can go.
+- Claude Approvals is a beta; its format can change.

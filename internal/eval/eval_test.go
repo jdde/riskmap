@@ -116,6 +116,12 @@ func TestEvaluatePath(t *testing.T) {
 		{"docs/\xff.md", "data=personal domain=[app,auth,config,docs,unknown] protected=true risk=high", "unreadable-path"},
 		{"docs/a\x00b.md", "data=personal domain=[app,auth,config,docs,unknown] protected=true risk=high", "unreadable-path"},
 		{"", "data=personal domain=[app,auth,config,docs,unknown] protected=true risk=high", "unreadable-path"},
+		// Another spelling of a path must not slip past the strict rules.
+		{"./docs/setup.md", "data=personal domain=[app,auth,config,docs,unknown] protected=true risk=high", "unreadable-path"},
+		{"x/../docs/setup.md", "data=personal domain=[app,auth,config,docs,unknown] protected=true risk=high", "unreadable-path"},
+		{"/docs/setup.md", "data=personal domain=[app,auth,config,docs,unknown] protected=true risk=high", "unreadable-path"},
+		{"docs//setup.md", "data=personal domain=[app,auth,config,docs,unknown] protected=true risk=high", "unreadable-path"},
+		{"docs/", "data=personal domain=[app,auth,config,docs,unknown] protected=true risk=high", "unreadable-path"},
 	}
 	for _, c := range cases {
 		got := EvaluatePath(cfg, []byte(c.path))
@@ -221,5 +227,100 @@ func TestEvaluateDoesNotChangeConfig(t *testing.T) {
 	Evaluate(cfg, [][]byte{[]byte("app/auth/login.go"), []byte("Makefile"), []byte(".riskmap.yml")}, false)
 	if !reflect.DeepEqual(cfg, parse(t, rules)) {
 		t.Error("the config was changed by Evaluate")
+	}
+}
+
+// trace writes the trace of a path with the rule file of each entry, for
+// example ".riskmap.yml:rule:docs apps/api/.riskmap.yml:rule:docs".
+func trace(because []Because) string {
+	var parts []string
+	for _, b := range because {
+		parts = append(parts, b.Config+":"+b.Kind+":"+b.Rule)
+	}
+	return strings.Join(parts, " ")
+}
+
+// Section 9: the rules of a partial config apply below its directory, with
+// globs relative to it, in addition to those of the root file.
+func TestPartialConfigs(t *testing.T) {
+	cfg, err := config.Load(map[string][]byte{
+		".riskmap.yml": []byte(rules),
+		"apps/api/.riskmap.yml": []byte(`version: 1
+rules:
+  - id: docs
+    match: ["*.md"]
+    labels: { risk: medium, domain: [api-docs] }
+    reason: "API contract"
+  - id: handlers
+    match: ["src/**"]
+    labels: { risk: low, domain: [api] }
+    reason: "handlers"
+`),
+		"apps/api/src/legacy/.riskmap.yml": []byte(`version: 1
+rules:
+  - id: legacy
+    match: ["**"]
+    labels: { risk: high, protected: true }
+    reason: "nobody knows this code"
+`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		path, labels, trace string
+	}{
+		// Both files match: the root rule and the partial rule merge.
+		{"apps/api/README.md", "domain=[api-docs,docs] protected=false risk=medium",
+			".riskmap.yml:rule:docs apps/api/.riskmap.yml:rule:docs"},
+		// A glob without "/" is anchored at the directory of its file.
+		{"apps/api/src/README.md", "domain=[api,docs] protected=false risk=low",
+			".riskmap.yml:rule:docs apps/api/.riskmap.yml:rule:handlers"},
+		// A partial rule matches, so the root default drops out (section 9).
+		{"apps/api/src/handler.go", "domain=[api] protected=false risk=low",
+			"apps/api/.riskmap.yml:rule:handlers"},
+		// Nested partial configs add up.
+		{"apps/api/src/legacy/old.go", "domain=[api] protected=true risk=high",
+			"apps/api/.riskmap.yml:rule:handlers apps/api/src/legacy/.riskmap.yml:rule:legacy"},
+		// Outside its directory a partial config has no effect.
+		{"apps/web/src/handler.go", "domain=[unknown] protected=false risk=high", ".riskmap.yml:default:"},
+		{"apps/apix/src/handler.go", "domain=[unknown] protected=false risk=high", ".riskmap.yml:default:"},
+		// A partial config protects itself like the root file does.
+		{"apps/api/.riskmap.yml", "data=personal domain=[config,unknown] protected=true risk=high",
+			".riskmap.yml:rule:yaml :builtin:riskmap-config"},
+	}
+	for _, c := range cases {
+		got := EvaluatePath(cfg, []byte(c.path))
+		if s := summary(cfg, got.Labels); s != c.labels {
+			t.Errorf("%s: labels %s, want %s", c.path, s, c.labels)
+		}
+		if s := trace(got.Because); s != c.trace {
+			t.Errorf("%s: trace %s, want %s", c.path, s, c.trace)
+		}
+	}
+
+	// The strictest result knows the values of the partial configs.
+	if s := summary(cfg, Strictest(cfg)); s != "data=personal domain=[api,api-docs,app,auth,config,docs,unknown] protected=true risk=high" {
+		t.Errorf("Strictest = %s", s)
+	}
+}
+
+func TestRelative(t *testing.T) {
+	cases := []struct {
+		path, dir, rest string
+		inside          bool
+	}{
+		{"a/b/c", "", "a/b/c", true},
+		{"a/b/c", "a", "b/c", true},
+		{"a/b/c", "a/b", "c", true},
+		{"ab/c", "a", "", false},
+		{"a", "a", "", false},
+	}
+	for _, c := range cases {
+		rest, inside := Relative([]byte(c.path), c.dir)
+		if inside != c.inside || (inside && string(rest) != c.rest) {
+			t.Errorf("Relative(%q, %q) = %q, %v", c.path, c.dir, rest, inside)
+		}
 	}
 }

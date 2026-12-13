@@ -26,8 +26,10 @@ const FormatVersion = 1
 const (
 	StatusNoConfig      = "no-config"
 	StatusInvalidConfig = "invalid-config"
-	// StatusTestsFailed only occurs in the output of "riskmap validate".
-	StatusTestsFailed = "tests-failed"
+	// StatusTestsFailed and StatusFindingsFailed only occur in the output of
+	// "riskmap validate". A failing test wins over a finding.
+	StatusTestsFailed    = "tests-failed"
+	StatusFindingsFailed = "findings-failed"
 )
 
 // Check is the verdict of "riskmap check". It is not part of the
@@ -52,6 +54,22 @@ type TestFailure struct {
 	Actual    any    `json:"actual"`
 }
 
+// Finding is one finding of the checks of "riskmap validate" (section 4 of
+// the specification): a glob that matches no file, an exception without
+// effect, a rule that changes no result, a default below the strictest risk.
+type Finding struct {
+	// Level is "error", "warning" or "note". Only an error fails.
+	Level string `json:"level"`
+	// Check names the check, for example "unmatched-glob".
+	Check   string `json:"check"`
+	File    string `json:"file"`
+	Line    int    `json:"line,omitempty"`
+	Column  int    `json:"column,omitempty"`
+	Rule    string `json:"rule,omitempty"`
+	Glob    string `json:"glob,omitempty"`
+	Message string `json:"message"`
+}
+
 // PolicyFile names one rule file that was read, with the hash of its content.
 type PolicyFile struct {
 	Path   string `json:"path"`
@@ -62,6 +80,21 @@ type PolicyFile struct {
 func NewPolicyFile(path string, content []byte) PolicyFile {
 	sum := sha256.Sum256(content)
 	return PolicyFile{Path: path, SHA256: hex.EncodeToString(sum[:])}
+}
+
+// NewPolicy describes the rule files that were read: ref is the commit they
+// were read from ("" for the working directory), files maps the path of each
+// file to its content. The files are listed in the order of config.SortFiles.
+func NewPolicy(ref string, files map[string][]byte) Policy {
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	policy := Policy{Ref: ref, Files: []PolicyFile{}}
+	for _, name := range config.SortFiles(names) {
+		policy.Files = append(policy.Files, NewPolicyFile(name, files[name]))
+	}
+	return policy
 }
 
 // Policy says where the rules came from.
@@ -90,9 +123,16 @@ type document struct {
 	Paths  *[]pathEntry `json:"paths,omitempty"`
 	Errors []problem    `json:"errors,omitempty"`
 	Check  *Check       `json:"check,omitempty"`
-	// The two fields below are only written by "riskmap validate".
-	Rules *int   `json:"rules,omitempty"`
-	Tests *tests `json:"tests,omitempty"`
+	// The fields below are only written by "riskmap validate".
+	Rules    *int       `json:"rules,omitempty"`
+	Tests    *tests     `json:"tests,omitempty"`
+	Findings *[]Finding `json:"findings,omitempty"`
+	Tree     *tree      `json:"tree,omitempty"`
+}
+
+// tree describes the files the checks of "riskmap validate" ran against.
+type tree struct {
+	Files int `json:"files"`
 }
 
 type dimension struct {
@@ -177,21 +217,30 @@ func InvalidConfig(policy Policy, problems []config.Problem, check *Check) []byt
 }
 
 // Validated returns the JSON of "riskmap validate" for a rule file that could
-// be read: its dimensions, the number of rules and the outcome of its tests.
-func Validated(cfg *config.Config, policy Policy, failures []TestFailure) []byte {
+// be read: its dimensions, the number of rules, the outcome of its tests, the
+// findings of the checks and the number of files they ran against.
+func Validated(cfg *config.Config, policy Policy, failures []TestFailure, findings []Finding, treeFiles int) []byte {
 	status := eval.StatusOK
+	for _, f := range findings {
+		if f.Level == eval.LevelError {
+			status = StatusFindingsFailed
+		}
+	}
 	if len(failures) > 0 {
 		status = StatusTestsFailed
 	}
 	rules := len(cfg.Rules)
+	// A nil list would be written as null instead of [].
+	all := append([]Finding{}, findings...)
 	return encode(document{
 		Riskmap:    FormatVersion,
 		Status:     status,
 		Policy:     &policy,
 		Dimensions: dimensionsToJSON(cfg),
 		Rules:      &rules,
-		// A nil list would be written as null instead of [].
-		Tests: &tests{Total: len(cfg.Tests), Failed: append([]TestFailure{}, failures...)},
+		Tests:      &tests{Total: len(cfg.Tests), Failed: append([]TestFailure{}, failures...)},
+		Findings:   &all,
+		Tree:       &tree{Files: treeFiles},
 	})
 }
 

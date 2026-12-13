@@ -1,0 +1,478 @@
+# Sections 2, 3 and 4: rule files an evaluator must reject. The expectation is
+# only the status; the wording and the number of errors are up to the tool.
+
+- name: "invalid glob: negation with !"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: r
+          match: ["!docs/**"]
+          labels: { risk: low }
+          reason: "R"
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "invalid glob: braces"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: r
+          match: ["docs/{a,b}/**"]
+          labels: { risk: low }
+          reason: "R"
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "invalid glob: brackets"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: r
+          match: ["docs/[ab]/**"]
+          labels: { risk: low }
+          reason: "R"
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "invalid glob: a backslash"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: r
+          match: ["docs\\a.md"]
+          labels: { risk: low }
+          reason: "R"
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "invalid glob: a ! inside the pattern"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: r
+          match: ["docs/a!b"]
+          labels: { risk: low }
+          reason: "R"
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "invalid glob: .."
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: r
+          match: ["../docs/**"]
+          labels: { risk: low }
+          reason: "R"
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "invalid glob: a segment ."
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: r
+          match: ["./docs/**"]
+          labels: { risk: low }
+          reason: "R"
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "invalid glob: a leading /"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: r
+          match: ["/docs/**"]
+          labels: { risk: low }
+          reason: "R"
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "invalid glob: an empty segment"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: r
+          match: ["docs//a.md"]
+          labels: { risk: low }
+          reason: "R"
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "invalid glob: a trailing /"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: r
+          match: ["docs/"]
+          labels: { risk: low }
+          reason: "R"
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "invalid glob: ** inside a segment"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: r
+          match: ["docs/a**"]
+          labels: { risk: low }
+          reason: "R"
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "invalid glob: ** at the start of a segment"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: r
+          match: ["**.md"]
+          labels: { risk: low }
+          reason: "R"
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "invalid glob: an empty glob"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: r
+          match: [""]
+          labels: { risk: low }
+          reason: "R"
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "schema: unknown key at the top"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      owners: []
+      rules: []
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "schema: unknown key in a rule"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: r
+          match: ["docs/**"]
+          labels: { risk: low }
+          reason: "R"
+          owner: ana
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "schema: duplicate id"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: r
+          match: ["docs/**"]
+          labels: { risk: low }
+          reason: "R"
+        - id: r
+          match: ["src/**"]
+          labels: { risk: low }
+          reason: "R"
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "schema: duplicate key"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      default: { risk: low }
+      rules: []
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "schema: the same glob twice in one rule"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - match: ["docs/**"]
+          except: ["docs/**"]
+          labels: { risk: low }
+          reason: "R"
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "schema: label of an undeclared dimension"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - match: ["docs/**"]
+          labels: { risk: low, domain: [docs] }
+          reason: "R"
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "schema: declaration of review"
+  files:
+    .riskmap.yml: |
+      version: 1
+      dimensions:
+        review: { type: set }
+      default: { risk: high }
+      rules: []
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "schema: redefinition of risk"
+  files:
+    .riskmap.yml: |
+      version: 1
+      dimensions:
+        risk: { type: ordered, values: [low, high] }
+      default: { risk: high }
+      rules: []
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "schema: a dimension named x-"
+  files:
+    .riskmap.yml: |
+      version: 1
+      dimensions:
+        x-team: { type: set }
+      default: { risk: high }
+      rules: []
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "schema: value outside values"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - match: ["docs/**"]
+          labels: { risk: critical }
+          reason: "R"
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "schema: missing reason"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - match: ["docs/**"]
+          labels: { risk: low }
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "schema: empty reason"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - match: ["docs/**"]
+          labels: { risk: low }
+          reason: ""
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "schema: empty match"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - match: []
+          labels: { risk: low }
+          reason: "R"
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "schema: no labels"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - match: ["docs/**"]
+          labels: {}
+          reason: "R"
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "schema: missing version"
+  files:
+    .riskmap.yml: |
+      default: { risk: high }
+      rules: []
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "schema: unknown version"
+  files:
+    .riskmap.yml: |
+      version: 2
+      default: { risk: high }
+      rules: []
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "schema: missing default"
+  files:
+    .riskmap.yml: |
+      version: 1
+      rules: []
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "schema: default without risk"
+  files:
+    .riskmap.yml: |
+      version: 1
+      dimensions:
+        owned: { type: flag }
+      default: { owned: true }
+      rules: []
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "schema: missing rules"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "schema: an anchor and an alias"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: &d { risk: high }
+      rules:
+        - match: ["docs/**"]
+          labels: *d
+          reason: "R"
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "schema: a tag"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: !!str high }
+      rules: []
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "schema: values on a set"
+  files:
+    .riskmap.yml: |
+      version: 1
+      dimensions:
+        domain: { type: set, values: [a, b] }
+      default: { risk: high }
+      rules: []
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "schema: an ordered dimension without values"
+  files:
+    .riskmap.yml: |
+      version: 1
+      dimensions:
+        data: { type: ordered }
+      default: { risk: high }
+      rules: []
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "schema: unquoted number where text is expected"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - match: ["docs/**"]
+          labels: { risk: low }
+          reason: 123
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "schema: unquoted true where text is expected"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - match: ["docs/**"]
+          labels: { risk: low }
+          reason: true
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "schema: version written as text"
+  files:
+    .riskmap.yml: |
+      version: "1"
+      default: { risk: high }
+      rules: []
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "schema: a test with an unknown dimension"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules: []
+      tests:
+        - path: a
+          expect: { domain: [x] }
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }
+
+- name: "schema: not a mapping"
+  files:
+    .riskmap.yml: |
+      - version: 1
+  paths: ["docs/a.md"]
+  expect: { status: invalid-config }

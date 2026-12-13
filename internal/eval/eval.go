@@ -103,25 +103,33 @@ func evaluatePath(cfg *config.Config, path []byte) PathResult {
 
 	// A path we cannot represent cannot be matched reliably. It gets the
 	// strictest result instead of slipping through.
-	if !utf8.Valid(path) || bytes.IndexByte(path, 0) >= 0 || len(path) == 0 {
+	if !utf8.Valid(path) || bytes.IndexByte(path, 0) >= 0 || !canonical(path) {
 		result.Labels = Strictest(cfg)
 		result.Because = []Because{{Kind: KindUnreadablePath}}
 		return result
 	}
 
-	// Step 1: every rule with a matching glob and no matching exception.
+	// Step 1: every rule with a matching glob and no matching exception, from
+	// the root file and from every partial config above the path.
 	for _, rule := range cfg.Rules {
-		glob, matched := matchRule(rule, path)
+		glob, matched := MatchRule(rule, path)
 		if !matched {
 			continue
 		}
 		merge(cfg, result.Labels, rule.Labels)
 		result.Because = append(result.Because, Because{
-			Kind: KindRule, Config: cfg.File, Rule: rule.ID, Glob: glob, Reason: rule.Reason,
+			Kind: KindRule, Config: rule.File, Rule: rule.ID, Glob: glob, Reason: rule.Reason,
 		})
 	}
-	// The trace must not depend on the order of the rules in the file.
-	sort.Slice(result.Because, func(i, j int) bool { return result.Because[i].Rule < result.Because[j].Rule })
+	// The trace must not depend on the order of the rules or files: the root
+	// file first, then the partial configs by path, and within a file by id.
+	sort.Slice(result.Because, func(i, j int) bool {
+		a, b := result.Because[i], result.Because[j]
+		if a.Config != b.Config {
+			return config.FileBefore(a.Config, b.Config)
+		}
+		return a.Rule < b.Rule
+	})
 
 	// Step 3: without a matching rule the default applies.
 	if len(result.Because) == 0 {
@@ -131,7 +139,7 @@ func evaluatePath(cfg *config.Config, path []byte) PathResult {
 
 	// Step 2: the built-in rule. It comes on top and never replaces the
 	// default.
-	if isRuleFile(path) {
+	if config.IsRuleFile(path) {
 		merge(cfg, result.Labels, selfProtection(cfg))
 		result.Because = append(result.Because, Because{
 			Kind: KindBuiltin, Rule: BuiltinRuleID, Reason: "rule files are always in the strictest level",
@@ -142,9 +150,31 @@ func evaluatePath(cfg *config.Config, path []byte) PathResult {
 	return result
 }
 
-// matchRule reports whether a rule applies to a path and which of its globs
-// matched first.
-func matchRule(rule config.Rule, path []byte) (string, bool) {
+// canonical reports whether a path is written the way section 3 of the
+// specification expects: relative, with "/" between the segments, and without
+// the segments "", "." and "..". Git writes paths this way.
+//
+// Another spelling of the same file, such as "./secrets/key" or
+// "x/../secrets/key", would slip past the rule for "secrets/**". So such a
+// path is not matched at all and gets the strictest result.
+func canonical(path []byte) bool {
+	for _, segment := range bytes.Split(path, []byte("/")) {
+		switch string(segment) {
+		case "", ".", "..":
+			return false
+		}
+	}
+	return true
+}
+
+// MatchRule reports whether a rule applies to a path and which of its globs
+// matched first. The path is relative to the root; a rule of a partial config
+// only sees the paths below its directory, relative to that directory.
+func MatchRule(rule config.Rule, path []byte) (string, bool) {
+	path, inside := Relative(path, rule.Dir)
+	if !inside {
+		return "", false
+	}
 	for _, except := range rule.Except {
 		if except.Match(path) {
 			return "", false
@@ -158,10 +188,14 @@ func matchRule(rule config.Rule, path []byte) (string, bool) {
 	return "", false
 }
 
-// isRuleFile reports whether the path is a .riskmap.yml in any directory.
-func isRuleFile(path []byte) bool {
-	name := []byte(config.FileName)
-	return bytes.Equal(path, name) || bytes.HasSuffix(path, append([]byte("/"), name...))
+// Relative returns the part of a path below dir, and false if the path is not
+// below dir. dir "" is the root, below which every path is.
+func Relative(path []byte, dir string) ([]byte, bool) {
+	if dir == "" {
+		return path, true
+	}
+	rest, found := bytes.CutPrefix(path, []byte(dir+"/"))
+	return rest, found
 }
 
 // merge adds the labels in "from" to "into". For each dimension the stricter
@@ -230,7 +264,7 @@ func fillEmpty(cfg *config.Config, labels config.Labels) {
 }
 
 // Strictest returns the strictest value of every dimension (section 2.2): the
-// last level, true, and for a set every value the rule file mentions in
+// last level, true, and for a set every value the rule files mention in
 // "default" or in a rule.
 func Strictest(cfg *config.Config) config.Labels {
 	labels := selfProtection(cfg)
