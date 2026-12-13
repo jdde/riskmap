@@ -1,0 +1,195 @@
+# Section 5.1: the six special cases, each with its own reason in the trace.
+# "Strictest" means the last value of every ordered dimension, true for every
+# flag, and for every set all values that the default and the rules name.
+
+- name: "a path that no rule matches gets the default"
+  files:
+    .riskmap.yml: |
+      version: 1
+      dimensions:
+        domain: { type: set }
+      default: { risk: medium, domain: [unknown] }
+      rules:
+        - id: docs
+          match: ["docs/**"]
+          labels: { risk: low }
+          reason: "Docs"
+  paths: ["main.go"]
+  expect:
+    status: ok
+    labels: { risk: medium, domain: [unknown] }
+    paths:
+      - path: "main.go"
+        labels: { risk: medium, domain: [unknown] }
+        because: [{ kind: default, config: .riskmap.yml }]
+
+- name: "an empty change gets the default"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: docs
+          match: ["docs/**"]
+          labels: { risk: low }
+          reason: "Docs"
+  paths: []
+  expect:
+    status: ok
+    labels: { risk: high }
+    because: [{ kind: empty-change }]
+    paths: []
+
+- name: "an empty change never gets less than a mild default"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: low }
+      rules: []
+  paths: []
+  expect:
+    status: ok
+    labels: { risk: low }
+    because: [{ kind: empty-change }]
+
+- name: "an incomplete change gets the strictest result"
+  files:
+    .riskmap.yml: |
+      version: 1
+      dimensions:
+        domain:    { type: set }
+        protected: { type: flag }
+        data:      { type: ordered, values: [public, personal] }
+      default: { risk: medium, domain: [unknown] }
+      rules:
+        - id: docs
+          match: ["docs/**"]
+          labels: { risk: low, domain: [docs], data: public }
+          reason: "Docs"
+  paths: ["docs/a.md"]
+  incomplete: true
+  expect:
+    status: incomplete
+    labels: { risk: high, domain: [docs, unknown], protected: true, data: personal }
+    because: [{ kind: incomplete-input }]
+    paths:
+      - path: "docs/a.md"
+        labels: { risk: low, domain: [docs], protected: false, data: public }
+
+- name: "an incomplete empty change gets the strictest result"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: low }
+      rules: []
+  paths: []
+  incomplete: true
+  expect:
+    status: incomplete
+    labels: { risk: high }
+    because: [{ kind: incomplete-input }]
+    paths: []
+
+- name: "a path that is not valid UTF-8 gets the strictest result"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: low }
+      rules:
+        - id: docs
+          match: ["docs/**"]
+          labels: { risk: low }
+          reason: "Docs"
+  # "docs/" followed by the byte 0xff and ".md"
+  paths_base64: ["ZG9jcy//Lm1k"]
+  expect:
+    status: ok
+    labels: { risk: high }
+    paths:
+      - path: "docs/�.md"
+        path_base64: "ZG9jcy//Lm1k"
+        labels: { risk: high }
+        because: [{ kind: unreadable-path }]
+
+- name: "two different invalid paths stay apart through path_base64"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: low }
+      rules: []
+  # "a" followed by 0xfe, and "a" followed by 0xff
+  paths_base64: ["Yf8=", "Yf4="]
+  expect:
+    paths:
+      - { path: "a�", path_base64: "Yf4=" }
+      - { path: "a�", path_base64: "Yf8=" }
+
+- name: "a path with a NUL byte gets the strictest result"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: low }
+      rules:
+        - id: docs
+          match: ["docs/**"]
+          labels: { risk: low }
+          reason: "Docs"
+  paths: ["docs/a\0.md"]
+  expect:
+    labels: { risk: high }
+    paths:
+      - { path: "docs/a\0.md", labels: { risk: high }, because: [{ kind: unreadable-path }] }
+
+- name: "another spelling of a path gets the strictest result"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: low }
+      rules:
+        - id: secrets
+          match: ["secrets/**"]
+          labels: { risk: high }
+          reason: "Secrets"
+        - id: all
+          match: ["**"]
+          labels: { risk: low }
+          reason: "Everything else"
+  paths: ["./secrets/key", "x/../secrets/key", "secrets//key", "/secrets/key", "secrets/", ""]
+  expect:
+    labels: { risk: high }
+    paths:
+      - { path: "", labels: { risk: high }, because: [{ kind: unreadable-path }] }
+      - { path: "./secrets/key", labels: { risk: high }, because: [{ kind: unreadable-path }] }
+      - { path: "/secrets/key", labels: { risk: high }, because: [{ kind: unreadable-path }] }
+      - { path: "secrets/", labels: { risk: high }, because: [{ kind: unreadable-path }] }
+      - { path: "secrets//key", labels: { risk: high }, because: [{ kind: unreadable-path }] }
+      - { path: "x/../secrets/key", labels: { risk: high }, because: [{ kind: unreadable-path }] }
+
+- name: "a missing rule file gives no labels"
+  files: {}
+  paths: ["a"]
+  expect:
+    status: no-config
+
+- name: "a partial config without a rule file in the root gives no labels"
+  files:
+    apps/web/.riskmap.yml: |
+      version: 1
+      rules: []
+  paths: ["apps/web/a"]
+  expect:
+    status: no-config
+
+- name: "an invalid rule file gives no labels"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - match: ["docs/**"]
+          labels: { risk: low }
+  paths: ["docs/a.md"]
+  expect:
+    status: invalid-config
+    policy:
+      files: [{ path: .riskmap.yml }]

@@ -1,0 +1,112 @@
+# Sections 2 and 2.1: rule files that look unusual but are valid. An
+# evaluator must accept them.
+
+- name: "yes, no, on and off are text in YAML 1.2"
+  files:
+    .riskmap.yml: |
+      version: 1
+      dimensions:
+        answer: { type: set }
+      default: { risk: high }
+      rules:
+        - id: words
+          match: ["a"]
+          labels: { risk: low, answer: [yes, no, on, off] }
+          reason: yes
+  paths: ["a"]
+  expect:
+    status: ok
+    labels: { risk: low, answer: ["no", "off", "on", "yes"] }
+    paths:
+      - { path: "a", because: [{ kind: rule, rule: words, reason: "yes" }] }
+
+- name: "a version with a leading zero is the number 1"
+  files:
+    .riskmap.yml: |
+      version: 01
+      default: { risk: high }
+      rules: []
+  paths: ["a"]
+  expect: { status: ok }
+
+- name: "x- keys at the top, in a rule, in a dimension and in a test"
+  files:
+    .riskmap.yml: |
+      version: 1
+      x-owner: platform
+      dimensions:
+        domain: { type: set, x-note: "free text" }
+      default: { risk: high }
+      rules:
+        - id: docs
+          match: ["docs/**"]
+          labels: { risk: low }
+          reason: "Docs"
+          x-ticket: 123
+      tests:
+        - path: "docs/a.md"
+          expect: { risk: low }
+          x-why: "near the root"
+  paths: ["docs/a.md"]
+  expect:
+    labels: { risk: low, domain: [] }
+
+- name: "no rules and an empty except"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: medium }
+      rules:
+        - id: docs
+          match: ["docs/**"]
+          except: []
+          labels: { risk: low }
+          reason: "Docs"
+  paths: ["docs/a.md", "b"]
+  expect:
+    labels: { risk: medium }
+    paths:
+      - { path: "b", labels: { risk: medium } }
+      - { path: "docs/a.md", labels: { risk: low } }
+
+- name: "duplicate values in a set are merged"
+  files:
+    .riskmap.yml: |
+      version: 1
+      dimensions:
+        domain: { type: set }
+      default: { risk: high }
+      rules:
+        - id: twice
+          match: ["a"]
+          labels: { risk: low, domain: [x, x, y] }
+          reason: "Twice"
+  paths: ["a"]
+  expect:
+    labels: { risk: low, domain: [x, y] }
+
+- name: "the same id in two different files"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: docs
+          match: ["**/*.md"]
+          labels: { risk: low }
+          reason: "Root"
+    web/.riskmap.yml: |
+      version: 1
+      rules:
+        - id: docs
+          match: ["*.md"]
+          labels: { risk: medium }
+          reason: "Web"
+  paths: ["web/a.md"]
+  expect:
+    labels: { risk: medium }
+    paths:
+      - path: "web/a.md"
+        because:
+          - { kind: rule, config: .riskmap.yml, rule: docs }
+          - { kind: rule, config: web/.riskmap.yml, rule: docs }

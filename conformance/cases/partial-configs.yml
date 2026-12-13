@@ -1,0 +1,234 @@
+# Section 9: a .riskmap.yml in a subdirectory adds rules for the paths below
+# it. Its globs are relative to its directory.
+
+- name: "globs of a partial config are relative to its directory"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules: []
+    apps/web/.riskmap.yml: |
+      version: 1
+      rules:
+        - id: ui
+          match: ["src/**"]
+          labels: { risk: low }
+          reason: "UI of the web app"
+  paths: ["apps/web/src/page.tsx", "src/page.tsx", "apps/web2/src/page.tsx"]
+  expect:
+    labels: { risk: high }
+    paths:
+      - path: "apps/web/src/page.tsx"
+        labels: { risk: low }
+        because: [{ kind: rule, config: apps/web/.riskmap.yml, rule: ui, glob: "src/**" }]
+      - { path: "apps/web2/src/page.tsx", labels: { risk: high }, because: [{ kind: default, config: .riskmap.yml }] }
+      - { path: "src/page.tsx", labels: { risk: high } }
+
+- name: "a pattern without / in a partial config matches in its directory"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules: []
+    apps/web/.riskmap.yml: |
+      version: 1
+      rules:
+        - id: readme
+          match: ["README.md"]
+          labels: { risk: low }
+          reason: "Readme of the app"
+  paths: ["apps/web/README.md", "apps/web/docs/README.md", "README.md"]
+  expect:
+    paths:
+      - { path: "README.md", labels: { risk: high } }
+      - { path: "apps/web/README.md", labels: { risk: low } }
+      - { path: "apps/web/docs/README.md", labels: { risk: high } }
+
+- name: "a partial config makes stricter"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: apps
+          match: ["apps/**"]
+          labels: { risk: low }
+          reason: "Apps"
+    apps/api/.riskmap.yml: |
+      version: 1
+      rules:
+        - id: payments
+          match: ["src/payments/**"]
+          labels: { risk: high }
+          reason: "Money"
+  paths: ["apps/api/src/payments/charge.ts", "apps/api/src/users.ts"]
+  expect:
+    labels: { risk: high }
+    paths:
+      - path: "apps/api/src/payments/charge.ts"
+        labels: { risk: high }
+        because:
+          - { kind: rule, config: .riskmap.yml, rule: apps }
+          - { kind: rule, config: apps/api/.riskmap.yml, rule: payments }
+      - { path: "apps/api/src/users.ts", labels: { risk: low } }
+
+- name: "a partial config cannot lower a root rule"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: secrets
+          match: ["**/secrets/**"]
+          labels: { risk: high }
+          reason: "Secrets"
+    apps/web/.riskmap.yml: |
+      version: 1
+      rules:
+        - id: all
+          match: ["**"]
+          labels: { risk: low }
+          reason: "Everything in web"
+  paths: ["apps/web/secrets/key"]
+  expect:
+    labels: { risk: high }
+
+- name: "a mild rule of a partial config replaces the root default for its paths"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules: []
+    apps/web/.riskmap.yml: |
+      version: 1
+      rules:
+        - id: docs
+          match: ["docs/**"]
+          labels: { risk: low }
+          reason: "Docs of the web app"
+  paths: ["apps/web/docs/a.md"]
+  expect:
+    labels: { risk: low }
+
+- name: "configs on the way to a path all count, the root file first"
+  files:
+    .riskmap.yml: |
+      version: 1
+      dimensions:
+        domain: { type: set }
+      default: { risk: high }
+      rules:
+        - id: docs
+          match: ["**/*.md"]
+          labels: { risk: low, domain: [root] }
+          reason: "Root"
+    apps/.riskmap.yml: |
+      version: 1
+      rules:
+        - id: docs
+          match: ["**/*.md"]
+          labels: { risk: low, domain: [apps] }
+          reason: "Apps"
+    apps/web/.riskmap.yml: |
+      version: 1
+      rules:
+        - id: docs
+          match: ["*.md"]
+          labels: { risk: medium, domain: [web] }
+          reason: "Web"
+    apps/web-old/.riskmap.yml: |
+      version: 1
+      rules:
+        - id: docs
+          match: ["**"]
+          labels: { risk: high, domain: [old] }
+          reason: "Not on the way"
+  paths: ["apps/web/a.md"]
+  expect:
+    labels: { risk: medium, domain: [apps, root, web] }
+    paths:
+      - path: "apps/web/a.md"
+        because:
+          - { kind: rule, config: .riskmap.yml, rule: docs }
+          - { kind: rule, config: apps/.riskmap.yml, rule: docs }
+          - { kind: rule, config: apps/web/.riskmap.yml, rule: docs }
+
+- name: "a partial config uses the dimensions of the root file"
+  files:
+    .riskmap.yml: |
+      version: 1
+      dimensions:
+        owned: { type: flag }
+      default: { risk: high }
+      rules: []
+    lib/.riskmap.yml: |
+      version: 1
+      rules:
+        - id: core
+          match: ["core/**"]
+          labels: { owned: true }
+          reason: "Owned code"
+      x-team: core
+  paths: ["lib/core/a.go"]
+  expect:
+    labels: { owned: true }
+
+- name: "default in a partial config is an error"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules: []
+    apps/web/.riskmap.yml: |
+      version: 1
+      default: { risk: low }
+      rules: []
+  paths: ["apps/web/a"]
+  expect:
+    status: invalid-config
+    policy:
+      files: [{ path: .riskmap.yml }, { path: apps/web/.riskmap.yml }]
+
+- name: "dimensions in a partial config are an error"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules: []
+    apps/web/.riskmap.yml: |
+      version: 1
+      dimensions:
+        domain: { type: set }
+      rules: []
+  paths: ["apps/web/a"]
+  expect: { status: invalid-config }
+
+- name: "a label of a dimension the root does not declare is an error"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules: []
+    apps/web/.riskmap.yml: |
+      version: 1
+      rules:
+        - match: ["**"]
+          labels: { domain: [web] }
+          reason: "Web"
+  paths: ["apps/web/a"]
+  expect: { status: invalid-config }
+
+- name: "an invalid partial config makes the whole rule set invalid"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules: []
+    apps/web/.riskmap.yml: |
+      version: 1
+      rules:
+        - match: ["../**"]
+          labels: { risk: low }
+          reason: "Reaches out of its directory"
+  paths: ["a"]
+  expect: { status: invalid-config }

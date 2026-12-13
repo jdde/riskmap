@@ -1,0 +1,63 @@
+# Sections 3 and 6: paths are compared as UTF-8 bytes and written back as they
+# came in.
+
+- name: "unusual characters in file names"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: docs
+          match: ["docs/**"]
+          labels: { risk: low }
+          reason: "Docs"
+  paths:
+    - "docs/a b.md"
+    - "docs/a\"b.md"
+    - "docs/a\nb.md"
+    - "docs/über.md"
+    - "docs/ .md"
+    - "docs/a\\b.md"
+    - "docs/<&>.md"
+  expect:
+    labels: { risk: low }
+    paths:
+      - { path: "docs/<&>.md", labels: { risk: low } }
+      - { path: "docs/a\nb.md", labels: { risk: low } }
+      - { path: "docs/a b.md", labels: { risk: low } }
+      - { path: "docs/a\"b.md", labels: { risk: low } }
+      - { path: "docs/a\\b.md", labels: { risk: low } }
+      - { path: "docs/über.md", labels: { risk: low } }
+      - { path: "docs/ .md", labels: { risk: low } }
+
+- name: "no Unicode normalisation"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: composed
+          match: ["docs/über.md"]
+          labels: { risk: low }
+          reason: "Written with the composed character"
+  # The same name, once composed (U+00FC) and once decomposed (u + U+0308).
+  paths: ["docs/über.md", "docs/über.md"]
+  expect:
+    paths:
+      - { path: "docs/über.md", labels: { risk: high } }
+      - { path: "docs/über.md", labels: { risk: low } }
+
+- name: "a backslash in a path is an ordinary character"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: high }
+      rules:
+        - id: docs
+          match: ["docs/**"]
+          labels: { risk: low }
+          reason: "Docs"
+  paths: ["docs\\a.md"]
+  expect:
+    paths:
+      - { path: "docs\\a.md", labels: { risk: high } }

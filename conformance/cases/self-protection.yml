@@ -1,0 +1,96 @@
+# Section 7: every .riskmap.yml is fixed at the strictest level by a built-in
+# rule that no rule file can switch off.
+
+- name: "a change to the rule file in the root"
+  files:
+    .riskmap.yml: |
+      version: 1
+      dimensions:
+        domain:    { type: set }
+        protected: { type: flag }
+      default: { risk: low, domain: [unknown] }
+      rules:
+        - id: docs
+          match: ["docs/**"]
+          labels: { risk: low, domain: [docs] }
+          reason: "Docs"
+  paths: [".riskmap.yml"]
+  expect:
+    status: ok
+    labels: { risk: high, domain: [unknown], protected: true }
+    paths:
+      - path: ".riskmap.yml"
+        labels: { risk: high, domain: [unknown], protected: true }
+        because:
+          - { kind: default, config: .riskmap.yml }
+          - { kind: builtin, rule: riskmap-config }
+
+- name: "a mild rule on the rule file does not lower it"
+  files:
+    .riskmap.yml: |
+      version: 1
+      dimensions:
+        domain: { type: set }
+      default: { risk: high, domain: [unknown] }
+      rules:
+        - id: config
+          match: [".riskmap.yml", "**/.riskmap.yml"]
+          labels: { risk: low, domain: [config] }
+          reason: "An attempt to lower the rule file"
+  paths: [".riskmap.yml"]
+  expect:
+    labels: { risk: high, domain: [config, unknown] }
+    paths:
+      - path: ".riskmap.yml"
+        labels: { risk: high, domain: [config, unknown] }
+        because:
+          - { kind: rule, rule: config, glob: ".riskmap.yml" }
+          - { kind: builtin, rule: riskmap-config }
+
+- name: "a change to a partial config"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: low }
+      rules: []
+    apps/web/.riskmap.yml: |
+      version: 1
+      rules:
+        - id: all
+          match: ["**"]
+          labels: { risk: low }
+          reason: "Everything in web"
+  paths: ["apps/web/.riskmap.yml"]
+  expect:
+    labels: { risk: high }
+    paths:
+      - path: "apps/web/.riskmap.yml"
+        labels: { risk: high }
+        because:
+          - { kind: rule, config: apps/web/.riskmap.yml, rule: all }
+          - { kind: builtin, rule: riskmap-config }
+
+- name: "a new rule file in a subdirectory"
+  files:
+    .riskmap.yml: |
+      version: 1
+      default: { risk: low }
+      rules: []
+  paths: ["lib/.riskmap.yml", "lib/x.riskmap.yml"]
+  expect:
+    labels: { risk: high }
+    paths:
+      - { path: "lib/.riskmap.yml", labels: { risk: high }, because: [{ kind: default }, { kind: builtin, rule: riskmap-config }] }
+      - { path: "lib/x.riskmap.yml", labels: { risk: low }, because: [{ kind: default }] }
+
+- name: "the strictest value of an ordered dimension of its own"
+  files:
+    .riskmap.yml: |
+      version: 1
+      dimensions:
+        data: { type: ordered, values: [public, internal, personal] }
+      default: { risk: low, data: public }
+      rules: []
+  paths: [".riskmap.yml"]
+  expect:
+    labels: { risk: high, data: personal }
